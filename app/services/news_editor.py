@@ -107,6 +107,12 @@ def review(plans: list, candidates: dict[int, list[Lead]], must: dict[int, set[s
     if chosen is None:
         progress("The editor's answer named no stories; the points decide.")
         return review(plans, candidates, must, None)
+    for plan, items in zip(plans, chosen):  # what the editor chose, paper by paper: the log shows why a paper is thin
+        picked = {lead.key for lead, _ in items}
+        left = [lead.headline for lead in (candidates.get(plan.outlet.id) or []) if lead.key not in picked]
+        log.info("editor: %s prints %d of %d (room %d): %s | left out: %s", plan.outlet.slug, len(items), len(items) + len(left),
+                 len(plan.items), "; ".join(f"{lead.headline} [{size}]" for lead, size in items) or "nothing",
+                 "; ".join(left[:12]) + (f" and {len(left) - 12} more" if len(left) > 12 else ""))
     printed = {lead.key for items in chosen for lead, size in items if size == "full"}
     top, wanted = [], top_count()
     for value in answer.get("top") or []:
@@ -148,6 +154,9 @@ def _read(answer: dict, plans: list, by_id: dict[int, tuple[int, Lead]], must: d
             holders = (key_holders.get(lead.key, set()) | (taken_events.get(event, set()) if game else set())) - {outlet_id}
             # a tournament's story (a game, the round-up) may be in its own paper and in one other paper too
             shared = (game or any(is_tournament_beat(b) for b in lead.beats)) and holders <= tournament_papers and outlet_id not in tournament_papers
+            if shared and game:  # a tournament's game in a second paper: only in the national paper of one of its two sides (the
+                sides = {f"nation:{uid}" for uid in event.split(":")[2:4]}  # English Daily led with Argentina v Mexico, 24 Jun 2064)
+                shared = bool(sides & set(plan.outlet.beats))
             if holders and not shared and lead.key not in must.get(outlet_id, set()):
                 continue  # this story, or this game, is already another paper's
             items.append((lead, "brief" if row.get("size") == "brief" else "full"))

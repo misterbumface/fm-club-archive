@@ -431,6 +431,14 @@ def test_a_world_cup_in_play_puts_the_site_in_tournament_mode(site, monkeypatch)
             first = c.exec_driver_sql("select id from fixtures where date = '2064-06-12' and home_uid = 900").scalar()
             c.execute(world.WorldPlayerGame.__table__.insert(), [{"person_uid": 7, "team_uid": 900, "played_on": date(2064, 6, 12), "opponent_uid": 901, "fixture_id": first,
                                                                   "status": "played", "minutes": 90, "rating": 7.9, "xg": 0.4, "goals": 1, "assists": 0, "as_of": day}])
+            # 21 Nov 2026: the box shows the tournament's best players from every side, a followed club's man marked
+            c.execute(world.WorldPerson.__table__.insert(), [{"fm_uid": 8, "name": "Bruno Rei", "as_of": day, "team_uid": 662, "reputation_world": 9000}])
+            table = world.WorldMatchPlayer.__table__
+            zero = {col.name: 0 for col in table.columns if not col.nullable and not col.primary_key} | {"as_of": day}
+            brazil = c.exec_driver_sql("select id from fixtures where date = '2064-06-12' and home_uid = 902").scalar()
+            c.execute(table.insert(), [{**zero, "fixture_id": first, "side": 0, "seq": 1, "person_uid": 7, "played": 1, "rating": 7.9, "goals": 1},
+                                       {**zero, "fixture_id": brazil, "side": 0, "seq": 1, "person_uid": 8, "played": 1, "rating": 8.6, "goals": 2}])
+            c.execute(world.WorldNationalSquad.__table__.insert(), [{"team_uid": 902, "as_of": day, "person_uid": 8, "role": None}])
     monkeypatch.setattr(football, "today_of", lambda c: date(2064, 6, 13))
     with site.app_context():
         with db.engines[world.BIND].connect() as c:
@@ -438,12 +446,15 @@ def test_a_world_cup_in_play_puts_the_site_in_tournament_mode(site, monkeypatch)
             assert (t["name"], t["label"], t["phase"], t["day"], t["played"], t["games"]) == ("World Cup", "2064", "in play", 2, 2, 4)
     pages = site.test_client()
     front = pages.get("/").data.decode()
-    assert 'class="thub"' in front and "World Cup 2064" in front and "Yesterday" in front and "Our players there" in front and "Júnior" in front
+    assert 'class="thub"' in front and "World Cup 2064" in front and "Yesterday" in front and "Best players so far" in front
+    best = front.split("Best players so far", 1)[1].split("</table>", 1)[0]
+    assert best.index("Bruno Rei") < best.index("Júnior") and best.count('class="followed"') == 1  # by rating; ours marked only
     page = pages.get("/tournaments/1301385/world-cup").data.decode()
-    assert "Day 2" in page and "Our players at the tournament" in page and "Spain" in page
+    assert "Day 2" in page and "The best players so far" in page and "Spain" in page
     monkeypatch.setattr(football, "today_of", lambda c: date(2064, 6, 1))  # eleven days before: the build-up, as the tournament paper
     front = pages.get("/").data.decode()
     assert "starts in 11 days" in front and "Opening day, 12 June" in front and "Yesterday" not in front
+    assert "Players to watch" in front and "Bruno Rei" in front.split("Players to watch", 1)[1]
     monkeypatch.setattr(football, "today_of", lambda c: date(2064, 5, 28))  # fifteen days before: not yet
     with site.app_context():
         with db.engines[world.BIND].connect() as c:
@@ -754,9 +765,14 @@ def test_a_story_filed_under_news_takes_its_kinds_section_and_the_newest_day_get
 def test_the_ticker_and_the_links_under_the_lead(site):
     """21 Nov 2026: a news ticker at the top; the top stories after the first three are one-line links under the lead (the
     fourth and fifth were hidden on a wide screen, and counted as shown)."""
+    from app import public
+
+    public._ticker_cache.clear()
     site.config["PUBLIC_TICKER"] = True
     page = site.test_client().get("/").data.decode()
     ticker = page.split('class="ticker"', 1)[1].split("</div></div></div></div>", 1)[0]
     assert "Chelsea&#39;s run goes on" in ticker and "<b>Form</b>" in ticker and ticker.count("aria-hidden") == 1  # one copy for the loop
     assert "nth-child(n+4) { display: none" not in page
     assert 'class="ticker"' in site.test_client().get("/section/europe").data.decode()  # on every page
+    with site.test_request_context("/"):  # made once, not once a page: it doubled the export's time
+        assert public.ticker() is public.ticker()

@@ -49,14 +49,18 @@ h1.page { font-size: 34px; margin: 26px 0 18px; }
 .thub-cols { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 22px; margin-top: 10px; }
 .thub-cols h3 { margin: 0 0 6px; font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .thub-cols ul.games { margin: 0; }
-.thub-cols > * { min-width: 0; overflow-x: auto; }  /* a long name or the players' table never widens the phone page */
+.thub-cols > * { min-width: 0; }  /* a long name never widens the phone page */
+.ours.best .club { display: block; font-size: 12px; color: var(--muted); }
+.ours.best td:first-child a { white-space: nowrap; }
+.ours.best img.crest { margin-right: 0; }
+.ours tr.followed td { background: #fff6cc; }
 .ours { width: 100%; border-collapse: collapse; font-size: 14px; }
 .ours td, .ours th { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: left; }
 .ours th { font-size: 12px; text-transform: uppercase; color: var(--muted); }
 .ours td.n { text-align: right; }
 .ours img.crest { width: 16px; height: 16px; vertical-align: -3px; margin-right: 6px; }
 .bar nav a.major { background: var(--yellow); color: #000; font-weight: 700; }
-@media (max-width: 900px) { .thub-cols { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .thub-cols { grid-template-columns: 1fr; } .thub-cols > * { overflow-x: auto; } }
 .row-title { display: flex; align-items: baseline; justify-content: space-between; border-top: 4px solid var(--ink); margin: 34px 0 14px; padding-top: 8px; }
 .row-title h2 { margin: 0; font-size: 22px; }
 .row-title a { font-size: 14px; font-weight: 700; }

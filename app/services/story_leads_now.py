@@ -1528,6 +1528,13 @@ def transfer_market(w) -> list:
                     f"join teams t on t.fm_uid = o.team_uid where ({_BID_NEWS} or (o.status = 'made' and {_COUNTERED})) "
                     "and coalesce(o.loan, 0) = 0 and o.status != 'counter' order by o.fee desc limit 60", s=str(w.since), u=str(w.until)):
         bidder, owner = b["bidder_uid"], b["owner_uid"]
+        on_loan_since = None
+        if owner == bidder:  # he is on loan at the bidder: the bid makes the loan permanent, and his club is the one that lent him
+            lent = w.rows("select from_uid, date from transfers where person_uid = :p and to_uid = :t and kind = 3 and from_uid > 0 "
+                          "order by date desc limit 1", p=b["person_uid"], t=bidder)  # ("Girona bid £52m for a man they already have", 21 Nov 2026)
+            if not lent:
+                continue  # a bid for his own player: nothing to tell
+            owner, on_loan_since = lent[0]["from_uid"], str(lent[0]["date"])
         if not (w.followed(bidder) or (owner and w.followed(owner)) or b["fee"] >= BID_FEE):
             continue
         counter = w.rows("select fee, status_changed_on from transfer_offers where team_uid = :t and person_uid = :p and offered_on = :d "
@@ -1536,6 +1543,8 @@ def transfer_market(w) -> list:
         status = "countered" if counter and b["status"] == "made" else b["status"]
         facts = {"player": b["name"], "his_club": w.name(owner) if owner else None, "bidder": b["bidder"], "fee_pounds": b["fee"],
                  "fee_euros": round(b["fee"] * 1.166), "rising_with_add_ons_to_pounds": b["fee_max"] if b["fee_max"] and b["fee_max"] > b["fee"] else None,
+                 "on_loan_at_the_bidder_since": on_loan_since,
+                 "the_bid": f"to make his loan permanent: he has played for {b['bidder']} on loan since {on_loan_since}" if on_loan_since else None,
                  "status": status, "bid_date": str(b["offered_on"]), "status_known_since": _changed(b),
                  "his_club_asked_for_pounds": counter["fee"] if counter else None,
                  "the_counter_proposal": (f"{w.name(owner) if owner else 'his club'} answered with a counter-proposal: they asked for "
@@ -1543,7 +1552,7 @@ def transfer_market(w) -> list:
                                          if counter else None,
                  "completes_on": str(b["completes_on"]) if b["status"] == "agreed" and b["completes_on"] else None}
         facts["if_he_moves"] = _if_he_moves(w, b["person_uid"], bidder, owner)
-        leads.append(Lead("transfer_bid", f"{b['bidder']} bid £{b['fee'] / 1e6:.1f}m for {b['name']} ({status})",
+        leads.append(Lead("transfer_bid", f"{b['bidder']} bid £{b['fee'] / 1e6:.1f}m for {b['name']}" + (" to keep him after his loan" if on_loan_since else "") + f" ({status})",
                           date.fromisoformat(str(b["offered_on"])), (w.rep(bidder) or 3000) / 1000 * 10 * (1.2 if b["status"] in ("agreed", "collapsed") else 1.0),
                           {k: v for k, v in facts.items() if v is not None}, [f"person:{b['person_uid']}", f"club:{bidder}"] + ([f"club:{owner}"] if owner else []),
                           w.beats_for(bidder, owner) | {"transfers"}, slug=f"{b['person_uid']}:{bidder}:{b['offered_on']}:{status}"))

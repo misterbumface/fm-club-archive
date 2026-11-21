@@ -1,6 +1,7 @@
+{# the game's cut-outs (faces, crests, trophies) sit in a frame; a photograph fills it, a curator's trophy photo too (21 Nov 2026) #}
 {% macro image(a, classes='') -%}
 {%- set src = picture(a) -%}
-{%- if src %}<img class="pic {{ 'contain' if '/faces/' in src or '/logos/' in src or '/trophies/' in src }} {{ classes }}" src="{{ src }}" alt="" loading="lazy">
+{%- if src %}<img class="pic {{ 'contain' if src.startswith(('/faces/', '/logos/', '/trophies/')) }} {{ classes }}" src="{{ src }}" alt="" loading="lazy">
 {%- else %}<div class="pic empty {{ classes }}">{{ section_name(section_of(paper_section(a))) }}</div>{% endif -%}
 {%- endmacro %}
 {% macro tag(a) -%}
@@ -68,13 +69,13 @@
 {% for r in rows %}<tr><td>{{ loop.index }}</td><td class="l"><a href="{{ club_url(r.team_uid, r.team) }}">{% if r.team.crest %}<img class="crest" src="{{ r.team.crest }}" alt="">{% endif %}{{ r.team.name }}</a></td><td><b>{{ r.n }}</b></td></tr>{% endfor %}</table>
 {%- endmacro %}
 
-{# The followed clubs' players at a tournament: nation, squad days, games, minutes, goals, rating. #}
-{% macro ours_table(ours, limit=None) -%}
-<table class="ours"><tr><th>Player</th><th>For</th><th class="n">Games</th><th class="n">Min</th><th class="n">Gls</th><th class="n">Ast</th><th class="n">Rating</th></tr>
-{% for o in (ours[:limit] if limit else ours) %}<tr><td><a href="{{ player_url(o.person_uid, o.name) }}">{{ o.name }}</a></td>
-<td>{% if o.crest %}<img class="crest" src="{{ o.crest }}" alt="">{% endif %}{{ o.nation.name or '' }}</td>
-<td class="n">{{ o.apps }}{% if o.squad > o.apps %} <span style="color:var(--muted)">of {{ o.squad }}</span>{% endif %}</td><td class="n">{{ o.minutes }}</td><td class="n">{{ o.goals or '' }}</td><td class="n">{{ o.assists or '' }}</td>
-<td class="n">{% if o.rating %}<span class="rating-chip {{ 'hi' if o.rating >= 7.5 }}">{{ '%.2f' % o.rating }}</span>{% endif %}</td></tr>{% endfor %}</table>
+{# The best players of a tournament (or the ones to watch): from every side, a followed club's player marked. #}
+{% macro best_table(players, stats=True) -%}
+<table class="ours best"><tr><th>Player</th><th>For</th>{% if stats %}<th class="n">Apps</th><th class="n">Gls</th><th class="n">Ast</th><th class="n">Rating</th>{% endif %}</tr>
+{% for o in players %}<tr class="{{ 'followed' if o.followed }}"><td><a href="{{ player_url(o.person_uid or o.fm_uid, o.name) }}">{{ o.name }}</a>{% if o.club.name %}<span class="club">{{ o.club.name }}</span>{% endif %}</td>
+<td title="{{ o.nation.name or '' }}">{% if o.crest %}<img class="crest" src="{{ o.crest }}" alt="{{ o.nation.name or '' }}">{% else %}{{ o.nation.name or '' }}{% endif %}</td>
+{% if stats %}<td class="n">{{ o.apps }}</td><td class="n">{{ o.goals or '' }}</td><td class="n">{{ o.assists or '' }}</td>
+<td class="n"><span class="rating-chip {{ 'hi' if o.rating >= 7.5 }}">{{ '%.2f' % o.rating }}</span></td>{% endif %}</tr>{% endfor %}</table>
 {%- endmacro %}
 
 {# The front page's box for a major tournament in play. #}
@@ -88,8 +89,8 @@
       {% if hub.today_games %}<h3>Today</h3><ul class="games">{% for g in hub.today_games %}{{ game(g) }}{% endfor %}</ul>{% endif %}
       {% if hub.yesterday %}<h3>Yesterday</h3><ul class="games">{% for g in hub.yesterday %}{{ game(g) }}{% endfor %}</ul>{% endif %}
       {% if hub.tomorrow and not hub.today_games %}<h3>Tomorrow</h3><ul class="games">{% for g in hub.tomorrow %}{{ game(g) }}{% endfor %}</ul>{% endif %}</div>
-    <div>{% if hub.ours %}<h3>Our players there</h3>{{ ours_table(hub.ours, limit=8) }}
-      {% elif hub.called_up %}<h3>Our players in the squads</h3><table class="ours">{% for o in hub.called_up %}<tr><td><a href="{{ player_url(o.fm_uid, o.name) }}">{{ o.name }}</a></td><td style="white-space:nowrap">{% if o.crest %}<img class="crest" src="{{ o.crest }}" alt="" style="display:inline;vertical-align:middle;margin-right:6px">{% endif %}{{ o.nation.name or '' }}</td></tr>{% endfor %}</table>{% endif %}</div>
+    <div>{% if hub.watch %}<h3>Players to watch</h3>{{ best_table(hub.watch, stats=False) }}
+      {% elif hub.best %}<h3>Best players so far</h3>{{ best_table(hub.best) }}{% endif %}</div>
     <div>{% if hub.scorers %}<h3>Top scorers</h3><table class="ours">{% for s in hub.scorers %}<tr><td><a href="{{ player_url(s.scorer_uid, s.name) }}">{{ s.name or 'Unknown' }}</a> <span style="color:var(--muted)">{{ s.team.name or '' }}</span></td><td class="n"><b>{{ s.goals }}</b></td></tr>{% endfor %}</table>{% endif %}
       {% if hub.board.groups %}<h3 style="margin-top:12px">{{ "Leaders" if hub.played else "Groups" }}</h3><p style="margin:0;font-size:14px">{% for g in hub.board.groups %}<a href="{{ tournament_url(hub.uid, hub.name) }}#tables">{{ g.name }}</a>: {% if hub.played %}{{ g.table[0].team.name }}{% if g.table|length > 1 %}, {{ g.table[1].team.name }}{% endif %}{% else %}{{ g.table|map(attribute='team')|map(attribute='name')|join(', ') }}{% endif %}{{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}</div>
   </div>

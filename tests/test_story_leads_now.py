@@ -219,6 +219,22 @@ def test_the_market_tells_who_wants_a_followed_clubs_player_and_the_big_bids(sma
     assert bid.headline == "Arsenal bid £43.0m for Sam Scorer (collapsed)" and bid.facts["his_club"] == "Chelsea" and bid.facts["fee_pounds"] == 43_000_000
 
 
+def test_a_bid_by_his_loan_club_names_the_club_that_lent_him(small_world):
+    """"Girona bid £52m for a man they already have" (21 Nov 2026): Muqaj was on loan at Girona, and the save gives the
+    club he plays for. The bid is to keep him after the loan, and his club is the one that lent him."""
+    _season(small_world)
+    with small_world.begin() as c:
+        c.execute(world.WorldPerson.__table__.update().where(world.WorldPerson.__table__.c.fm_uid == SCORER).values(team_uid=ARSENAL))
+        c.execute(world.WorldTransfer.__table__.insert(), [{"person_uid": SCORER, "date": date(2063, 7, 1), "kind": 3, "from_uid": CHELSEA,
+                                                           "to_uid": ARSENAL, "squad_uid": ARSENAL, "fee": 0, "fee_with_add_ons": 0}])
+        c.execute(world.WorldTransferOffer.__table__.insert(), [
+            {"team_uid": ARSENAL, "person_uid": SCORER, "squad_uid": ARSENAL, "fee": 43_000_000, "status": "rejected", "offered_on": date(2063, 8, 31),
+             "until": date(2063, 9, 3), "completes_on": date(2064, 1, 1), "as_of": AS_OF, "status_changed_on": UNTIL}])
+    (bid,) = _found(small_world)["transfer_bid"]
+    assert bid.headline == "Arsenal bid £43.0m for Sam Scorer to keep him after his loan (rejected)"
+    assert bid.facts["his_club"] == "Chelsea" and bid.facts["on_loan_at_the_bidder_since"] == "2063-07-01" and "permanent" in bid.facts["the_bid"]
+
+
 def test_a_bid_from_an_earlier_cycle_is_news_again_when_it_is_answered(small_world):
     _season(small_world)
     bid = {"team_uid": ARSENAL, "person_uid": SCORER, "squad_uid": ARSENAL, "fee": 43_000_000, "offered_on": date(2063, 6, 1),

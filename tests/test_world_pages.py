@@ -447,16 +447,20 @@ def test_the_squad_shows_running_loans_on_both_sides(small_world):
     with small_world.begin() as c:
         c.execute(world.WorldPerson.__table__.insert(), [
             person(1, "Stays", CHELSEA), person(2, "Two-season loan", CHELSEA), person(3, "Loan ended", CHELSEA),
-            person(4, "Loan with history at the loan club", LIVERPOOL)])
+            person(4, "Loan with history at the loan club", LIVERPOOL), person(5, "Back, an empty row at the loan club", CHELSEA)])
         c.execute(world.WorldTransfer.__table__.insert(), [
-            move(2, 3, CHELSEA, ARSENAL, "2062-07-10"), move(3, 3, CHELSEA, SPURS, "2062-07-10"), move(4, 3, CHELSEA, LIVERPOOL, "2063-06-20")])
+            move(2, 3, CHELSEA, ARSENAL, "2062-07-10"), move(3, 3, CHELSEA, SPURS, "2062-07-10"), move(4, 3, CHELSEA, LIVERPOOL, "2063-06-20"),
+            move(5, 3, CHELSEA, LIVERPOOL, "2062-07-11")])
         stats = {"kind": 1, "seq": 0, "league_uid": LEAGUE, "starts": 0, "substitute_appearances": 0, "rated_appearances": 0, "goals": 0,
                  "assists": 0, "player_of_match": 0, "goals_conceded": 0, "clean_sheets": 0, "yellow_cards": 0, "red_cards": 0,
                  "minutes": 0, "rating_total": 0, "as_of": AS_OF}
-        c.execute(world.WorldPlayerSeason.__table__.insert(), [{**stats, "person_uid": 2, "team_uid": ARSENAL, "season_start": 2063}])
+        c.execute(world.WorldPlayerSeason.__table__.insert(), [{**stats, "person_uid": 2, "team_uid": ARSENAL, "season_start": 2063},
+                                                               # 21 Nov 2026: Ferrer, back from Leipzig, kept an empty 2063/64 row there
+                                                               {**stats, "person_uid": 5, "team_uid": LIVERPOOL, "season_start": 2063},
+                                                               {**stats, "person_uid": 5, "team_uid": CHELSEA, "season_start": 2063, "starts": 11, "seq": 1}])
     with small_world.connect() as c:
         chelsea, arsenal = q.club_squad(c, CHELSEA), q.club_squad(c, ARSENAL)
-    assert [p["name"] for p in chelsea["teams"][0]["players"]] == ["Loan ended", "Stays"]
+    assert [p["name"] for p in chelsea["teams"][0]["players"]] == ["Back, an empty row at the loan club", "Loan ended", "Stays"]
     assert {(o["name"], o["to_uid"]) for o in chelsea["out_on_loan"]} == {("Two-season loan", ARSENAL), ("Loan with history at the loan club", LIVERPOOL)}
     assert [(p["name"], p["on_loan_from"]) for p in arsenal["teams"][0]["players"]] == [("Two-season loan", CHELSEA)]
 

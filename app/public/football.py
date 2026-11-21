@@ -483,53 +483,9 @@ def major_tournaments(c: Connection) -> list[dict]:
     return sorted(found, key=lambda t: t["order"])
 
 
-def our_players_at(c: Connection, uid: int, start: str, end: str) -> list[dict]:
-    """The followed clubs' players at a tournament: each with his nation, his games (the game's own rows for tracked players,
-    the match reports for the rest), minutes, goals, assists and average rating. The most used first."""
-    clubs = ",".join(str(int(u)) for u in followed()) or "0"
-    people = {r["fm_uid"]: r for r in q._rows(c, f"select p.fm_uid, p.name, p.team_uid club_uid from people p join teams t on t.fm_uid = p.team_uid "
-                                                 f"where t.club_uid in ({clubs})")}
-    if not people:
-        return []
-    ids = ",".join(str(u) for u in people)
-    rows = q._rows(c, f"select g.person_uid, g.team_uid, g.fixture_id, g.status, g.minutes, g.rating, g.goals, g.assists from player_games g "
-                      f"join fixtures f on f.id = g.fixture_id where f.competition_uid = :c and f.date between :s and :e and g.person_uid in ({ids})",
-                   c=uid, s=start, e=end)
-    seen = {(r["person_uid"], r["fixture_id"]) for r in rows}
-    for r in q._rows(c, f"select m.person_uid, case m.side when 0 then f.home_uid else f.away_uid end team_uid, m.fixture_id, m.played, "
-                        f"m.minute_on, m.minute_off, m.rating, m.goals, m.assists from match_players m join fixtures f on f.id = m.fixture_id "
-                        f"where f.competition_uid = :c and f.date between :s and :e and m.person_uid in ({ids})", c=uid, s=start, e=end):
-        if (r["person_uid"], r["fixture_id"]) in seen:
-            continue
-        minutes = ((r["minute_off"] or 90) - (r["minute_on"] or 0)) if r["played"] else None
-        rows.append({"person_uid": r["person_uid"], "team_uid": r["team_uid"], "fixture_id": r["fixture_id"], "status": "played" if r["played"] else "unused",
-                     "minutes": minutes, "rating": r["rating"], "goals": r["goals"], "assists": r["assists"]})
-    by: dict[int, dict] = {}
-    for r in rows:
-        p = by.setdefault(r["person_uid"], {"person_uid": r["person_uid"], "name": people[r["person_uid"]]["name"], "club_uid": people[r["person_uid"]]["club_uid"],
-                                            "team_uid": r["team_uid"], "apps": 0, "squad": 0, "minutes": 0, "goals": 0, "assists": 0, "ratings": []})
-        p["squad"] += 1
-        if r["status"] == "played":
-            p["apps"] += 1
-            p["minutes"] += r["minutes"] or 0
-            p["goals"] += r["goals"] or 0
-            p["assists"] += r["assists"] or 0
-            if r["rating"]:
-                p["ratings"].append(r["rating"])
-    nations = q.teams(c, {p["team_uid"] for p in by.values()})
-    out = []
-    for p in by.values():
-        p["rating"] = round(sum(p["ratings"]) / len(p["ratings"]), 2) if p["ratings"] else None
-        p["nation"] = nations.get(p["team_uid"], {})
-        p["crest"] = crest(p["nation"])
-        del p["ratings"]
-        out.append(p)
-    return sorted(out, key=lambda p: (-p["minutes"], -p["squad"], p["name"]))
-
-
 def tournament_hub(c: Connection) -> dict | None:
     """The front page's tournament box when a major international tournament is in play: where it stands, today's games,
-    yesterday's results, the next games, the followed clubs' players there and the top scorers."""
+    yesterday's results, the next games, the best players so far (before the start, the players to watch) and the top scorers."""
     t = major_tournament(c)
     if t is None:
         return None
@@ -544,25 +500,49 @@ def tournament_hub(c: Connection) -> dict | None:
         by_day.setdefault(str(g["date"])[:10], []).append(g)
     start, end = str(t["first"]), str(t["last"])
     return {**t, "board": board, "today_games": by_day.get(str(today), []), "yesterday": by_day.get(str(today - timedelta(days=1)), []),
-            "tomorrow": by_day.get(str(today + timedelta(days=1)), []), "ours": our_players_at(c, t["uid"], start, end),
+            "tomorrow": by_day.get(str(today + timedelta(days=1)), []), "best": best_players_at(c, t["uid"], start, end),
             "scorers": board["scorers"][:5], "round": _round_now(board, today),
-            "called_up": our_called_up(c, t["uid"], start, end) if t["phase"] == "about to start" else [],
+            "watch": players_to_watch(c, t["uid"], start, end) if t["phase"] == "about to start" else [],
             "opening": _games(c, q._rows(c, "select * from fixtures where competition_uid = :c and date = :d order by id",
                                          c=t["uid"], d=str(t["first"]))) if t["phase"] == "about to start" else []}
 
 
-def our_called_up(c: Connection, uid: int, start: str, end: str) -> list[dict]:
-    """Before a tournament: the followed clubs' players in the finals squads (each nation's latest squad), with the nation."""
-    clubs = ",".join(str(int(u)) for u in followed()) or "0"
-    teams = {t for f in q._rows(c, "select home_uid, away_uid from fixtures where competition_uid = :c and date between :s and :e",
-                                c=uid, s=start, e=end) for t in (f["home_uid"], f["away_uid"])}
-    if not teams:
+BEST_PLAYERS = 8
+
+
+def best_players_at(c: Connection, uid: int, start: str, end: str, limit: int = BEST_PLAYERS) -> list[dict]:
+    """The best-rated players of a tournament so far, from every side (21 Nov 2026: "we don't need the fake BBC to focus on
+    just chelsea players"): the match reports' ratings, among the players with at least half the games of the most-used
+    player (at least one); each with his nation, his club, games, goals, assists and average rating. A followed club's
+    player is marked, not favoured."""
+    rows = q._rows(c, "select m.person_uid, p.name, p.team_uid club_uid, max(case m.side when 0 then f.home_uid else f.away_uid end) team_uid, "
+                      "count(*) apps, sum(coalesce(m.goals, 0)) goals, sum(coalesce(m.assists, 0)) assists, avg(m.rating) rating "
+                      "from match_players m join fixtures f on f.id = m.fixture_id join people p on p.fm_uid = m.person_uid "
+                      "where f.competition_uid = :c and f.date between :s and :e and m.played = 1 and m.rating is not null "
+                      "group by m.person_uid", c=uid, s=start, e=end)
+    if not rows:
         return []
-    rows = q._rows(c, f"select p.fm_uid, p.name, n.team_uid from national_squads n join people p on p.fm_uid = n.person_uid "
-                      f"join teams t on t.fm_uid = p.team_uid where t.club_uid in ({clubs}) and n.team_uid in ({','.join(map(str, teams))}) "
-                      f"and n.as_of = (select max(as_of) from national_squads s where s.team_uid = n.team_uid) order by p.name")
-    nations = q.teams(c, {r["team_uid"] for r in rows})
-    return [{**r, "nation": nations.get(r["team_uid"], {}), "crest": crest(nations.get(r["team_uid"]))} for r in rows]
+    enough = max(1, (max(r["apps"] for r in rows) + 1) // 2)
+    best = sorted((r for r in rows if r["apps"] >= enough), key=lambda r: (-r["rating"], -r["goals"], r["name"] or ""))[:limit]
+    ours = {r[0] for r in c.exec_driver_sql(f"select fm_uid from teams where club_uid in ({','.join(str(int(u)) for u in followed()) or '0'})")}
+    teams = q.teams(c, {r["team_uid"] for r in best} | {r["club_uid"] for r in best if r["club_uid"]})
+    return [{**r, "rating": round(r["rating"], 2), "nation": teams.get(r["team_uid"], {}), "crest": crest(teams.get(r["team_uid"])),
+             "club": teams.get(r["club_uid"], {}), "followed": r["club_uid"] in ours} for r in best]
+
+
+def players_to_watch(c: Connection, uid: int, start: str, end: str, limit: int = BEST_PLAYERS) -> list[dict]:
+    """Before a tournament: the best-known players in the finals squads (each nation's latest squad), from every side."""
+    sides = {t for f in q._rows(c, "select home_uid, away_uid from fixtures where competition_uid = :c and date between :s and :e",
+                                c=uid, s=start, e=end) for t in (f["home_uid"], f["away_uid"])}
+    if not sides:
+        return []
+    rows = q._rows(c, f"select p.fm_uid, p.name, p.team_uid club_uid, n.team_uid from national_squads n join people p on p.fm_uid = n.person_uid "
+                      f"where n.team_uid in ({','.join(map(str, sides))}) and n.as_of = (select max(as_of) from national_squads s where s.team_uid = n.team_uid) "
+                      f"and p.reputation_world is not null order by p.reputation_world desc limit {int(limit)}")
+    ours = {r[0] for r in c.exec_driver_sql(f"select fm_uid from teams where club_uid in ({','.join(str(int(u)) for u in followed()) or '0'})")}
+    teams = q.teams(c, {r["team_uid"] for r in rows} | {r["club_uid"] for r in rows if r["club_uid"]})
+    return [{**r, "nation": teams.get(r["team_uid"], {}), "crest": crest(teams.get(r["team_uid"])), "club": teams.get(r["club_uid"], {}),
+             "followed": r["club_uid"] in ours} for r in rows]
 
 
 def _round_now(board: dict, today: date) -> str | None:

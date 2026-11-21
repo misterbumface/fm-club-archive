@@ -54,8 +54,8 @@ def test_the_editor_leads_the_world_paper_with_the_tournament_and_drops_the_non_
 
 def test_one_game_in_one_paper_and_the_home_paper_keeps_its_own_game(app):
     all_outlets = _papers(app)
-    game = "match:2064-06-20:1:2"
-    euro_paper_report = _lead("tournament_report", 100, {"world", "tournament:European Football Championship 2064"}, 1, [game])
+    game = "match:2064-06-20:765:796"  # England v Spain
+    euro_paper_report = _lead("tournament_report", 100, {"world", "nation:765", "nation:796", "tournament:European Football Championship 2064"}, 1, [game])
     home_report = _lead("club_report", 90, {"world", "home"}, 2, [f"club:{CHELSEA}"])
     plans = editions.plan_editions([euro_paper_report, home_report], all_outlets, {})
 
@@ -68,7 +68,8 @@ def test_one_game_in_one_paper_and_the_home_paper_keeps_its_own_game(app):
 
     edited = {p.outlet.slug: p for p in editions.edited(plans, ask=editor)}
     holders = [slug for slug, p in edited.items() if any(lead.key == euro_paper_report.key for lead, _ in p.items)]
-    assert "tournament-special" in holders and len(holders) == 2  # the tournament's paper, and one other paper at most
+    assert "tournament-special" in holders and len(holders) == 2  # the tournament's paper, and one other paper at most:
+    assert set(holders) - {"tournament-special"} <= {"english-daily", "spanish-daily"}  # the national paper of one of its sides
     assert any(lead.key == home_report.key for lead, _ in edited["english-daily"].items)  # the editor left it out; it stays
 
 
@@ -131,3 +132,19 @@ def test_the_checks_after_the_writing():
     article = polished({"headline": "Leeds Slam Madrid’s Rufo Bid", "body": body + " Madrid made a bid for Rufo.", "standfirst": ""})
     assert article["body"].count("old wage ceiling") == 1 and article["headline"] == "Leeds slam Madrid’s Rufo bid"
     assert polished({"headline": "Belgium strike twice in a minute", "body": "x", "standfirst": ""})["headline"] == "Belgium strike twice in a minute"
+
+
+def test_a_tournament_game_is_not_shared_with_a_paper_of_neither_side(app):
+    """The English Daily led with Argentina v Mexico, a Copa game the Copa paper printed too (24 Jun 2064)."""
+    all_outlets = _papers(app)
+    game = "match:2064-06-20:379:1500"  # two sides no paper is about
+    report = _lead("tournament_report", 100, {"world", "home", "tournament:European Football Championship 2064"}, 1, [game])
+    plans = editions.plan_editions([report], all_outlets, {})
+
+    def editor(messages):
+        return {"papers": [{"paper": slug, "stories": [{"id": i, "size": "full"} for i in candidates.values()]}
+                           for slug, candidates in _ids(messages).items()], "top": []}
+
+    edited = {p.outlet.slug: p for p in editions.edited(plans, ask=editor)}
+    holders = {slug for slug, p in edited.items() if any(lead.key == report.key for lead, _ in p.items)}
+    assert holders == {"tournament-special"}

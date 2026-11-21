@@ -9,6 +9,7 @@ PUBLIC_PORT for the whole network.
 from __future__ import annotations
 
 import re
+import time
 from collections import OrderedDict
 from datetime import date
 from pathlib import Path
@@ -367,11 +368,25 @@ TICKER_STORIES, TICKER_SCORES = 14, 10
 TOP_STORIES = 8  # the lead, two cards beside it, and five one-line links under it (21 Nov 2026: the space under the lead was empty)
 
 
+TICKER_SECONDS = 60  # the ticker is the same on every page: made once a minute, not once a page (it doubled the export, 21 Nov 2026)
+_ticker_cache: dict = {}
+
+
 def ticker() -> list[dict]:
     """The news ticker at the top of every page (21 Nov 2026): the latest day's results, then the newest day's headlines,
-    each a link. Asked for by the page only when it is drawn."""
+    each a link. Asked for by the page only when it is drawn; kept for a minute."""
     if not current_app.config.get("PUBLIC_TICKER", True):  # the page tests read whole pages
         return []
+    key = id(current_app._get_current_object())
+    made = _ticker_cache.get(key)
+    if made and time.monotonic() - made[0] < TICKER_SECONDS:
+        return made[1]
+    items = _ticker_items()
+    _ticker_cache[key] = (time.monotonic(), items)
+    return items
+
+
+def _ticker_items() -> list[dict]:
     items = []
     try:
         with football.connect() as c:
@@ -488,7 +503,7 @@ def tournament(uid: int, name: str | None = None):
         major = football.major_tournament(c)
         if page is not None and major and major["uid"] == uid:
             page["major"] = major
-            page["ours"] = football.our_players_at(c, uid, str(major["first"]), str(major["last"]))
+            page["best"] = football.best_players_at(c, uid, str(major["first"]), str(major["last"]), limit=15)
             page["today_games"] = football.tournament_hub(c)["today_games"]
     if page is None:
         abort(404)

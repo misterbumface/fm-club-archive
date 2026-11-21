@@ -809,12 +809,22 @@ def club_squad(connection: Connection, club_uid: int) -> dict:
         f"select p.fm_uid uid, p.name, p.birth_date, p.team_uid, n.adjective nationality from people p "
         f"left join nations n on n.fm_uid = p.nation_uid where p.fm_uid in ({marks})")}
     this_season: dict[int, set[int]] = defaultdict(set)
-    for r in _rows(connection, f"select person_uid, team_uid from player_seasons where person_uid in ({marks}) "
-                               "and season_start >= :season and kind = 1", season=season):
+    played_for: dict[int, set[int]] = defaultdict(set)  # the teams he played league games for this season
+    for r in _rows(connection, f"select person_uid, team_uid, starts + substitute_appearances games from player_seasons "
+                               f"where person_uid in ({marks}) and season_start >= :season and kind = 1", season=season):
         this_season[r["person_uid"]].add(r["team_uid"])
+        if r["games"]:
+            played_for[r["person_uid"]].add(r["team_uid"])
+
+    def still_there(loan: dict) -> bool:
+        """The game opens an empty season row at the loan club before a loan ends (21 Nov 2026: Ferrer, back from Leipzig
+        and 17 league goals for Chelsea, was still "out on loan"): a row there counts when he played there, or when he
+        played for no one else this season (the first weeks of a two-season loan)."""
+        uid, there = loan["person_uid"], loan["to_uid"]
+        return there in played_for[uid] or (there in this_season[uid] and not played_for[uid] - {there})
+
     running = {loan["person_uid"]: loan for loan in loans
-               if people.get(loan["person_uid"]) and (people[loan["person_uid"]]["team_uid"] == loan["to_uid"]
-                                                      or loan["to_uid"] in this_season[loan["person_uid"]])}
+               if people.get(loan["person_uid"]) and (people[loan["person_uid"]]["team_uid"] == loan["to_uid"] or still_there(loan))}
     at_club: dict[int, int] = {}  # person -> the club's team they are in
     for uid, p in people.items():
         loan = running.get(uid)
