@@ -27,7 +27,15 @@ def _clubs(save: fm_save.FmSave, game_db: bytes, lang_db: Path) -> dict[str, Any
     teams = fm_save.read_teams(game_db, clubs)
     return {"clubs": clubs, "teams": teams, "point_deductions": fm_save.read_point_deductions(save, teams), "stadiums": fm_save.read_stadiums(game_db),
             "club_relations": fm_save.read_club_relations(game_db, records),
-            "club_finances": fm_save.read_club_finances(game_db, clubs, records), "manager_history": _manager_history(save)}
+            "club_finances": fm_save.read_club_finances(game_db, clubs, records), "manager_history": _manager_history(save),
+            "club_objectives": _club_objectives(save)}
+
+
+def _club_objectives(save: fm_save.FmSave) -> dict[int, list[fm_save.ClubObjective]]:
+    try:
+        return fm_save.read_club_objectives(save.read("manager_manager.dat"))
+    except fm_save.FmSaveError:  # a save without the file
+        return {}
 
 
 def _contracts(save: fm_save.FmSave, game_db: bytes, lang_db: Path) -> dict[str, Any]:
@@ -73,9 +81,13 @@ def _team_histories(save: fm_save.FmSave, game_db: bytes, lang_db: Path) -> dict
 
 def _statistics(save: fm_save.FmSave, game_db: bytes, lang_db: Path) -> dict[str, Any]:
     stats = fm_save.read_season_stats(save.read("player_stats_hist_dt.cmt"), save.read("player_stats_hist_ls.dat"))
-    groups = fm_save.read_stat_groups(game_db, stats, fm_save.read_name_tables(game_db),
-                                      retirement_manager=save.read("retirement_manager.dat"))
-    return {"season_stats": stats, "stat_groups": groups}
+    retirement_manager, rows = save.read("retirement_manager.dat"), fm_save._person_rows(game_db)
+    groups = fm_save.read_stat_groups(game_db, stats, fm_save.read_name_tables(game_db), retirement_manager=retirement_manager, rows=rows)
+    # the caps of people without a player record (Astra/Jill, 24 Nov 2026): their person records, then the retirement records
+    last_year = max((record.season_start for group in stats for record in group), default=2100) + 1
+    retired = {rows[number][0]: found for number, found in fm_save.read_retired_caps(retirement_manager).items() if number in rows}
+    return {"season_stats": stats, "stat_groups": groups, "person_caps": fm_save.read_person_caps(game_db, rows, last_year),
+            "retired_caps": retired}
 
 
 def _injuries(save: fm_save.FmSave, game_db: bytes, lang_db: Path) -> dict[str, Any]:

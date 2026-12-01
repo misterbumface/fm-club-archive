@@ -546,6 +546,7 @@ class PlayerRecord:
     right_foot: int | None = None
     traits: dict[str, int] | None = None  # TRAIT_NAMES (1-20) and HIDDEN_ATTRIBUTE_OFFSETS' names
     preferred_moves: tuple[str, ...] | None = None  # PREFERRED_MOVES, the editor's "Player Traits"
+    caps: tuple[int, int, int, int] | None = None  # senior caps, senior goals, U21 caps, U21 goals (read_caps)
 
 
 # The hidden traits (verified: Howard Parkins edited in the in-game editor to 1, 2, 3, 20, 19, 18, 17, 16 and the save
@@ -581,6 +582,23 @@ PREFERRED_MOVES = (
 )
 PREFERRED_MOVES_BEFORE_BIRTH_DATE = 27
 MAX_PREFERRED_MOVES = 12
+
+
+# A player's international caps and goals as his profile shows them ("19 caps / 11 goals", "2 U21 caps / 2 U21 goals"),
+# found by Astra on 23 Nov 2026 (Documents/Codex/.../international-caps.md): four bytes, 40 bytes after the start of the
+# sequence 01 ff ff 00 00 03 written three times in a row, before the birth date. Matt Allen 13 0b 02 02, Nacho Valera
+# 73 8c 00 00; checked on both across six saves. The order of the U21 pair is not proven (both of Allen's are 2).
+_CAPS_MARK = bytes.fromhex("01ffff000003") * 3
+CAPS_AFTER_MARK = 40
+CAPS_SEARCH = 4_000  # bytes before the birth date
+
+
+def read_caps(buffer: bytes, dob_position: int, block: int) -> tuple[int, int, int, int] | None:
+    """Senior caps, senior goals, U21 caps, U21 goals, or None when the record has no such mark."""
+    at = buffer.rfind(_CAPS_MARK, max(block, dob_position - CAPS_SEARCH), dob_position)
+    if at < 0:
+        return None
+    return tuple(buffer[at + CAPS_AFTER_MARK:at + CAPS_AFTER_MARK + 4])
 
 
 def read_preferred_moves(buffer: bytes, dob_position: int) -> tuple[str, ...] | None:
@@ -819,6 +837,7 @@ def iter_players(
             right_foot=feet[1],
             traits=read_traits(buffer, dob_position, block),
             preferred_moves=read_preferred_moves(buffer, dob_position),
+            caps=read_caps(buffer, dob_position, block),
         )
 
 
@@ -1340,6 +1359,128 @@ def _incomes(buffer: bytes, bank_at: int) -> tuple[Income, ...]:
         total, yearly = struct.unpack_from("<I", buffer, position + 11)[0], struct.unpack_from("<I", buffer, position + 20)[0]
         found.append(Income(buffer[position + 1], start, end, total, yearly, buffer[position + 10] == 1))
     return tuple(found)
+
+
+# -- Club Vision: the board's and the supporters' objectives (docs/club-vision.md) -------------------------------------
+# In manager_manager.dat, one list per club: `01 05` the club's index + 1 (u16) `00 00`, a date, the record count (u8),
+# then the records. A simple record (35 bytes): `00 06` side (01 board, 02 supporters) `00` group `01 00 6c 07`, an i32,
+# two bytes, `01`, the type (u8) and the importance (u8, 0-10), `01`, the club it names (u16, index + 1, ffff none), two
+# bytes, the date it was set, `01 00 6c 07`, the number in its text (i32, -1 none). The game does not store the status
+# ("On Course", "Disappointed"): it works it out when it shows the screen (a save with Chelsea's reputation set to 1
+# changed four statuses and no byte of the lists). Found 22 Nov 2026 with two saves one editor change apart.
+_OBJECTIVE_LIST = re.compile(rb"\x01\x05([\s\S]{2})\x00\x00([\s\S]{3}[\x07\x08])([\s\S])(?=\x00\x06[\x01\x02]\x00)")
+_OBJECTIVE = re.compile(rb"\x00\x06([\x01\x02])\x00[\s\S]\x01\x00\x6c\x07[\s\S]{4}[\s\S]{2}\x01([\s\S])([\s\S])\x01([\s\S]{2})"
+                        rb"[\s\S]{2}([\s\S]{4})\x01\x00\x6c\x07([\s\S]{4})")
+BOARD, SUPPORTERS = "board", "supporters"
+# The type's text: {club} the club it names, {n} its number. Mapped from Chelsea's, Arsenal's and Aston Villa's lists.
+OBJECTIVE_TEXTS = {
+    0x2A: "Increase commercial revenue", 0x2B: "Sign young players to develop for profit", 0x2C: "Work within the payroll budget", 0x2D: "Sign players to sell for a profit", 0x2E: "Spend the original transfer budget",
+    0x3C: "Maintain the club's status as the most reputable team in its country",
+    0x3D: "Maintain the club's status as the most reputable team in its continent",
+    0x3E: "Maintain the club's status as the biggest team in the world", 0x40: "Grow the club's reputation",
+    0x51: "Maximum one-year contracts for players over the age of {n}", 0x52: "Maximum two-year contracts for players over the age of {n}",
+    0x53: "Maximum three-year contracts for players over the age of {n}", 0x54: "Minimum {n}-year contracts for first-team players",
+    0x55: "Sell players before buying", 0x5F: "Negative transfer budget business model", 0x64: "Sign players from the club's own country",
+    0x67: "Sign high-reputation players", 0x68: "Sign players under the age of {n} for the first team",
+    0x69: "Sign players under the age of {n} for the future", 0x6B: "Do not sign players over the age of {n}",
+    0x78: "Develop players using the club's youth system",
+    0x79: "Maintain the best youth system in the country", 0x7B: "Maintain the best youth system in the world",
+    0x96: "Play attacking football", 0x97: "Play defensively solid football", 0x98: "Play possession football",
+    0x99: "Play direct football",
+    0x9A: "Make the most of set pieces", 0x9B: "Play entertaining football", 0x9C: "Play counter-attacking football",
+    0x9D: "Play high-tempo pressing football", 0xAA: "Build a new stadium", 0xAB: "Expand the stadium",
+    0xB4: "Get the better of our rivals {club}", 0xB5: "Get the better of our rivals {club} if we happen to play against them",
+    0xB6: "Be competitive against {club}", 0xB7: "Be competitive against {club} if we happen to play against them",
+    0xB8: "Finish above {club} in the league", 0xB9: "Maintain a higher reputation than {club}",
+}
+NAMES_A_CLUB = {0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9}
+# The season objectives and the 5-year plan (23 Nov 2026, Astra's notes in docs/club-vision.md): the same 35-byte core with
+# a due date (bytes 27-30; 1900 = none) and a competition key in the club field (bytes 19-20), matched to the Club Vision
+# screens of Chelsea, Newcastle and Vallecano. {competition}: the competition's name. The same FA Cup code reads "Challenge
+# for" at Chelsea and "Reach the latter stages of" at Newcastle: the wording follows something else, so one plain text.
+# 23 Nov 2026, Astra's second pass (club-vision-findings.md): 06, 08, 0B, 10, 20 and 29 from Wimbledon's, Villa's, Everton's,
+# Bristol City's screens; 24, 0E and 3F seen on the way (Villa, Bournemouth, Bristol City).
+TARGET_TEXTS = {
+    0x01: "Win the {competition}", 0x02: "Qualify for the {competition}", 0x06: "Reach the {competition} play-offs",
+    0x07: "Finish in the top half of the {competition}", 0x08: "Become an established team in the {competition}",
+    0x09: "Challenge for the {competition}", 0x0A: "Reach the latter stages of the {competition}",
+    0x0B: "Reach at least the knockout stages of the {competition}", 0x0D: "Win a domestic cup",
+    0x0E: "Reach at least the semi-finals of a domestic cup", 0x10: "Win automatic promotion to the {competition}",
+    0x20: "Finish in mid-table in the {competition}", 0x21: "Be competitive in the {competition}",
+    0x24: "Avoid relegation from the {competition}", 0x29: "Repair the club's financial damage", 0x3F: "Grow the club's reputation",
+}
+NAMES_A_COMPETITION = {0x01, 0x02, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x10, 0x20, 0x21, 0x24}
+# The minimum round a cup target asks for, from its number (the game's tooltips: 0A with 3 a quarter-final at four clubs and
+# competitions, 09 with 2 a semi-final at Ponferrada); other numbers are not proven, so the text keeps the screen's words
+TARGET_ROUNDS = {(0x0A, 3): "the quarter-finals", (0x09, 2): "the semi-finals"}
+
+
+def target_text(kind: int, competition: str | None, number: int | None) -> str | None:
+    """A dated target's words, with the minimum round where it is known: "Reach the latter stages of the English FA Cup (at
+    least the quarter-finals)"."""
+    template = TARGET_TEXTS.get(kind)
+    if template is None or ("{competition}" in template and not competition):
+        return None
+    text = template.format(competition=competition or "")
+    round_ = TARGET_ROUNDS.get((kind, number))
+    return f"{text} (at least {round_})" if round_ else text
+
+
+def importance_name(importance: int) -> str:
+    """The game's word for an importance of 0-10."""
+    return "Required" if importance >= 10 else "Desired" if importance >= 7 else "Preferred" if importance >= 4 else "Favored" if importance >= 1 else "Not important"
+
+
+@dataclass(frozen=True, slots=True)
+class ClubObjective:
+    side: str  # BOARD or SUPPORTERS
+    kind: int  # the type (OBJECTIVE_TEXTS)
+    importance: int  # 0-10 (importance_name)
+    club: int | None  # the club it names, a club index
+    number: int | None  # the number in its text (an age, a number of years)
+    set_on: date | None
+    due: date | None = None  # a season objective's or a 5-year-plan target's deadline (the end of that season)
+    competition_key: int | None = None  # the competition a target names (read_competition_keys)
+
+
+def _objective_year(buffer: bytes, position: int) -> bool:
+    year = struct.unpack_from("<H", buffer, position)[0]
+    return year == 1900 or 2000 <= year <= 2100
+
+
+def _objective_cores(buffer: bytes, start: int, end: int) -> list[int]:
+    """Where each record of one list starts: `00 06`, the side (1 or 2), `01` at bytes 15 and 18, and three dates (bytes
+    5-8, 23-26, 27-30) with a plausible year. Records may carry extra data between them (`01 07 01 04 ...`), and bytes 3 and
+    5-8 are not always `00` and `01 00 6c 07` (the earlier pattern missed Chelsea's FA Cup target). In Vision-J, K and L the
+    records found equal the list's own count in 432 of 451 lists."""
+    found, p = [], buffer.find(b"\x00\x06", start, end)
+    while p != -1 and p + 35 <= end:
+        if buffer[p + 2] in (1, 2) and buffer[p + 15] == 1 and buffer[p + 18] == 1 and all(_objective_year(buffer, p + o) for o in (7, 25, 29)):
+            found.append(p)
+            p = buffer.find(b"\x00\x06", p + 35, end)
+        else:
+            p = buffer.find(b"\x00\x06", p + 1, end)
+    return found
+
+
+def read_club_objectives(manager_manager: bytes) -> dict[int, list[ClubObjective]]:
+    """Every club's board and supporter objectives by club index: the standing ones and the dated targets (the season
+    objectives and the 5-year plan, with their deadline and competition)."""
+    lists = [(m.end(), struct.unpack("<H", m.group(1))[0] - 1) for m in _OBJECTIVE_LIST.finditer(manager_manager)]
+    found: dict[int, list[ClubObjective]] = {}
+    for number, (start, club) in enumerate(lists):
+        end = lists[number + 1][0] if number + 1 < len(lists) else len(manager_manager)
+        for p in _objective_cores(manager_manager, start, end):
+            kind, importance = manager_manager[p + 16], manager_manager[p + 17]
+            ref = struct.unpack_from("<H", manager_manager, p + 19)[0]
+            amount = struct.unpack_from("<i", manager_manager, p + 31)[0]
+            due = decode_match_date(manager_manager[p + 27:p + 31]) if struct.unpack_from("<H", manager_manager, p + 29)[0] != 1900 else None
+            found.setdefault(club, []).append(ClubObjective(
+                BOARD if manager_manager[p + 2] == 1 else SUPPORTERS, kind, min(importance, 10),
+                ref - 1 if kind in NAMES_A_CLUB and 0 < ref < 0xFFFF and due is None else None,
+                amount if amount >= 0 else None, decode_match_date(manager_manager[p + 23:p + 27]), due,
+                ref if due is not None and kind in NAMES_A_COMPETITION and ref != 0xFFFF else None))
+    return found
 
 
 def read_club_finances(buffer: bytes, clubs: dict[int, Club], records: list[tuple[int, int]] | None = None) -> dict[int, ClubFinances]:
@@ -2390,20 +2531,19 @@ def read_season_stats(dt: bytes, ls: bytes) -> list[list[SeasonStats]]:
 
 _RETIRED_GROUP, _RETIRED_BIRTH_YEAR = 13, 27  # in a retirement_manager.dat block
 _MAX_RETIRED_BLOCK = 10_000
+_RETIRED_PLAYER_BLOCK, _RETIRED_CAPS = 53, 48  # a retired player's block and his caps counters in it (Astra, 24 Nov 2026)
 
 
-def read_retired_players(retirement_manager: bytes) -> dict[int, tuple[int, int]]:
-    """Retired players' statistics groups: person number -> (group, birth year).
+def _retired_blocks(retirement_manager: bytes):
+    """Each retired player's decompressed block: (person number, block).
 
     ``retirement_manager.dat`` has an index of 12-byte entries (person number, offset
     from the first compressed block, size), preceded by their count, then one small
-    compressed block per player (about 800 in an August 2063 save). In a block the
-    group number is a ``u32`` at 13 and the birth year a ``u16`` at 27; ``ffffffff``
-    means no statistics.
+    compressed block per player (about 800 in an August 2063 save).
     """
     base = retirement_manager.find(ZSTD_MAGIC)
     if base < 0:
-        return {}
+        return
     for start in range(0, base - 4):
         count = struct.unpack_from("<I", retirement_manager, start)[0]
         end = start + 4 + 12 * count
@@ -2413,17 +2553,26 @@ def read_retired_players(retirement_manager: bytes) -> dict[int, tuple[int, int]
         if all(0 < size < _MAX_RETIRED_BLOCK for _, _, size in entries):
             break
     else:
-        return {}
+        return
     zstd = _zstd()
-    result = {}
     for number, offset, size in entries:
         frame = retirement_manager.find(ZSTD_MAGIC, base + offset - 8, base + offset + 16)
         if frame < 0:
             continue
         try:
-            block = zstd.ZstdDecompressor().decompressobj().decompress(retirement_manager[frame : frame + size + 16])
+            yield number, zstd.ZstdDecompressor().decompressobj().decompress(retirement_manager[frame : frame + size + 16])
         except zstd.ZstdError:
             continue
+
+
+def read_retired_players(retirement_manager: bytes) -> dict[int, tuple[int, int]]:
+    """Retired players' statistics groups: person number -> (group, birth year).
+
+    In a block the group number is a ``u32`` at 13 and the birth year a ``u16`` at 27;
+    ``ffffffff`` means no statistics.
+    """
+    result = {}
+    for number, block in _retired_blocks(retirement_manager):
         if len(block) >= _RETIRED_BIRTH_YEAR + 2:
             group = struct.unpack_from("<I", block, _RETIRED_GROUP)[0]
             if group != 0xFFFFFFFF:
@@ -2431,11 +2580,62 @@ def read_retired_players(retirement_manager: bytes) -> dict[int, tuple[int, int]
     return result
 
 
+def read_retired_caps(retirement_manager: bytes) -> dict[int, tuple[int, int, int, int]]:
+    """Retired players' profile counters: person number -> (senior caps, senior goals, U21 caps, U21 goals).
+
+    Astra (24 Nov 2026): in the 53-byte block of a retired player the four bytes at 48-51
+    are the same counters as the active player's (``read_caps``): Jamie Jones (Wales)
+    ``85 3b 16 05`` = 133 caps, 59 goals, 22 and 5 for the U21s, as in his older active
+    record. Only blocks of the tested length are read; the others stay unknown.
+    """
+    return {number: tuple(block[_RETIRED_CAPS:_RETIRED_CAPS + 4])
+            for number, block in _retired_blocks(retirement_manager) if len(block) == _RETIRED_PLAYER_BLOCK}
+
+
+# A person with no player record (most retired players) can keep his profile counters in his game_db.dat record (Jill,
+# 24 Nov 2026): between the row before his and his own, the four bytes stand after four 00 or ff bytes and before
+# 01 00 6c 07, a day-of-year word, a year, a byte of 0-20, a count n, and a 05 byte at 18 + 4n, still before his row.
+# Bror Segerfalk 7c 2d 15 0e (124/45, 21/14), as in his older active record.
+_PERSON_CAPS_TAIL = b"\x01\x00\x6c\x07"
+
+
+def read_person_caps(game_db: bytes, rows: dict[int, tuple[int, int]], last_year: int) -> dict[int, tuple[int, int, int, int]]:
+    """Profile counters found in person records: FM uid -> (senior caps, senior goals, U21 caps, U21 goals).
+
+    ``rows`` is ``_person_rows``; ``last_year`` the save's year. A person counts only when exactly one place in his
+    stretch passes every check (1,582 of 2,098 people without counters on the 28 Jul 2064 save; no stretch had two)."""
+    anchors = sorted((position, uid) for uid, position in rows.values() if position >= 0)
+    starts = [position for position, _ in anchors]
+    found: dict[int, list[tuple[int, int, int, int]]] = {}
+    at = game_db.find(_PERSON_CAPS_TAIL)
+    while at >= 0:
+        k = at - 4
+        index = bisect.bisect_right(starts, k)
+        if 0 < index < len(anchors):
+            low, (p, uid) = starts[index - 1] + 12, anchors[index]
+            if k - 4 >= low and _person_caps_checks(game_db, k, p, last_year):
+                found.setdefault(p, []).append((uid, *game_db[k:k + 4]))
+        at = game_db.find(_PERSON_CAPS_TAIL, at + 1)
+    return {matches[0][0]: tuple(matches[0][1:]) for matches in found.values() if len(matches) == 1}
+
+
+def _person_caps_checks(game_db: bytes, k: int, p: int, last_year: int) -> bool:
+    before = game_db[k - 4:k]
+    if before not in (b"\x00" * 4, b"\xff" * 4) or k + 14 > p:
+        return False
+    day, year = struct.unpack_from("<HH", game_db, k + 8)
+    if not 1 <= day & 0x1FF <= 366 or not 1900 <= year <= last_year or game_db[k + 12] > 20:
+        return False
+    end = k + 18 + 4 * game_db[k + 13]
+    return end < p and game_db[end] == 0x05
+
+
 def read_stat_groups(
     game_db: bytes,
     stats: list[list[SeasonStats]],
     names: NameTables | None = None,
     retirement_manager: bytes | None = None,
+    rows: dict[int, tuple[int, int]] | None = None,
 ) -> dict[int, int]:
     """Each player's statistics group number, by FM uid.
 
@@ -2448,7 +2648,7 @@ def read_stat_groups(
     (``read_retired_players``).
     """
     names = names or read_name_tables(game_db)
-    rows = _person_rows(game_db)
+    rows = _person_rows(game_db) if rows is None else rows  # ``_person_rows``, when the caller has them already
     ordered = sorted((row, uid) for uid, row in rows.values() if row >= 0)
     claims: dict[int, list[int]] = {}
     for index, (row, uid) in enumerate(ordered):
@@ -3198,9 +3398,13 @@ HAPPINESS_WORDS = ((80, "Delighted"), (60, "Very Happy"), (40, "Happy"))  # the 
 # A concern's (kind, code) and the game's words; ref is a person, a competition key or a nation index + 1. Its stage
 # byte: 2 when he is complaining to team-mates, 3 and 4 seen when the game says "(In public domain)" (not exact).
 LEFT_OUT, TREATED_UNFAIRLY, MOVE_ON, MORE_GAMES, RETURN_HOME, NEW_DEAL = (32, 596), (19, 808), (10, 666), (12, 652), (6, 622), (8, 634)
+# "(Asked to leave) Wants a new challenge as achieved everything at current club": the game's transfer request, kept as a
+# concern and nowhere in the contract (Billy Laing on 26 Jun 2064 and Ibrahim Ramadan, both Chelsea, 22 Nov 2026)
+ASKED_TO_LEAVE = (10, 660)
 CONCERNS = {LEFT_OUT: "Left out of {competition} squad", TREATED_UNFAIRLY: "Thinks {person} has been treated unfairly",
             MOVE_ON: "Feels it is time to move on for a new challenge", MORE_GAMES: "Wants to start more games",
-            RETURN_HOME: "Wants to return to {nation}", NEW_DEAL: "Wants a new deal to reflect his ability"}
+            RETURN_HOME: "Wants to return to {nation}", NEW_DEAL: "Wants a new deal to reflect his ability",
+            ASKED_TO_LEAVE: "Has asked to leave: wants a new challenge, having achieved everything at his club"}
 CONCERN_COMPETITION = {LEFT_OUT: "ref", TREATED_UNFAIRLY: "ref2"}  # where the competition key stands
 COMPLAINING = 2  # the stage of a concern he has taken to his team-mates
 RELATION_REASONS = {2: "family", 5: "team-mate", 6: "manager", 7: "a player he managed", 8: "backroom staff", 9: "idol", 10: "friend",

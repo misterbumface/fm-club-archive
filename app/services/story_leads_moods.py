@@ -1,4 +1,4 @@
-"""Stories from the dressing room (moods.py): unsettled players, team-mates taking sides, concerns that end.
+"""Stories from the dressing room (moods.py): unsettled players, transfer requests, team-mates taking sides, concerns that end.
 
 For the players of the covered leagues' clubs (story_leads_now.current_leagues) and the followed clubs, from the dated
 concerns the newest save keeps. Only what the save shows: the concern, when it began, whether he has told his team-mates
@@ -21,6 +21,7 @@ SIDES = 2  # team-mates who think he has been treated unfairly before it is a st
 SETTLED_DAYS = 21  # a concern that lasted this long, then ended, is a story
 SETTLED_NAME = 5000
 MOOD_DAYS = 14  # the newest save's morale belongs to a window that ends this close to its date
+REQUEST_WEIGHT = 1.4  # a transfer request is more than a concern: he has asked his club to let him go
 CONCERN_WEIGHT = {fm_save.MOVE_ON: 1.0, fm_save.NEW_DEAL: 0.8, fm_save.RETURN_HOME: 0.8, fm_save.LEFT_OUT: 0.7, fm_save.MORE_GAMES: 0.6}
 
 
@@ -68,10 +69,11 @@ def _mood_facts(w, uid: int) -> dict:
 def _player_facts(w, c: dict) -> tuple[dict, int | None]:
     team = c["team_uid"]
     league, _ = w.level(team, w.season)
+    season = w.played_season(team)
     games = next(iter(w.rows("select sum(starts) starts, sum(substitute_appearances) subs from player_seasons where person_uid = :u "
-                             "and team_uid = :t and season_start = :s and kind = 1", u=c["person_uid"], t=team, s=w.season)), {})
+                             "and team_uid = :t and season_start = :s and kind = 1", u=c["person_uid"], t=team, s=season)), {})
     return {"player": c["player"], "club": w.name(team), "age": q.age_on(c["birth_date"], w.until),
-            "league_games_this_season": f"{games.get('starts') or 0} starts, {games.get('subs') or 0} as a substitute" if games else None,
+            "league_games": f"{w.season_name(season)}: {games.get('starts') or 0} starts, {games.get('subs') or 0} as a substitute" if games else None,
             "manager": now._manager(w, team), **_mood_facts(w, c["person_uid"])}, league
 
 
@@ -82,6 +84,9 @@ def unsettled(w) -> list:
 
     leads = []
     for c in _concerns(w, "c.started > :s and c.started <= :u and (c.ended is null or c.ended > :u)", s=str(w.since), u=str(w.until)):
+        if c["code_key"] == fm_save.ASKED_TO_LEAVE:
+            leads.append(_transfer_request(w, c))
+            continue
         if c["code_key"] not in UNSETTLED:
             continue
         star = c["reputation_world"] or 0
@@ -99,6 +104,24 @@ def unsettled(w) -> list:
                           {k: v for k, v in facts.items() if v is not None}, [f"person:{c['person_uid']}", f"club:{c['team_uid']}"],
                           w.beats_for(c["team_uid"], competition_uid=league), slug=f"{c['person_uid']}:{c['kind']}-{c['code']}:{c['started']}"))
     return sorted(leads, key=lambda lead: -lead.score)[:6]
+
+
+def _transfer_request(w, c: dict):
+    """He has asked to leave (22 Nov 2026, Billy Laing): the game keeps it as a concern; told for any club the papers cover."""
+    from app.services.story_leads import Lead
+
+    facts, league = _player_facts(w, c)
+    others = [o["text"] for o in _concerns(w, "c.person_uid = :p and c.started <= :u and (c.ended is null or c.ended > :u)",
+                                             p=c["person_uid"], u=str(w.until)) if o["code_key"] != fm_save.ASKED_TO_LEAVE]
+    facts.update({"what_happened": "he has asked to leave the club (a transfer request), because he wants a new challenge, having "
+                                   "achieved everything there", "asked_on": str(c["started"]),
+                  "his_other_grievances": "; ".join(others) or None,
+                  "what_the_club_answered": "not known from the save"})
+    star = c["reputation_world"] or 0
+    size = REQUEST_WEIGHT * (0.8 + star / 15000) * (1.3 if w.followed(c["team_uid"]) else 1.0)
+    return Lead("transfer_request", f"{c['player']} asks to leave {w.name(c['team_uid'])}", w.until, w.weight(league) * 10 * size,
+                {k: v for k, v in facts.items() if v is not None}, [f"person:{c['person_uid']}", f"club:{c['team_uid']}"],
+                w.beats_for(c["team_uid"], competition_uid=league) | {"transfers"}, slug=f"{c['person_uid']}:{c['started']}")
 
 
 def taking_sides(w) -> list:

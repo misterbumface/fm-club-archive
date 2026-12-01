@@ -16,9 +16,12 @@ beat; the outlets on that beat rank them higher (editions.plan_editions), the ot
 from __future__ import annotations
 
 import json
+import logging
 import math
 import random
 import re
+from functools import cached_property
+from time import monotonic
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -28,8 +31,10 @@ from sqlalchemy.engine import Connection
 from app.services import story_leads_now as now
 from app.services import story_leads_crisis as crisis
 from app.services import story_leads_money as money, story_leads_squads as squads, story_leads_title as title
+from app.services import inquests  # the post-mortems of a big club's failed season (23 Nov 2026)
 from app.services import story_leads_moods as dressing
 from app.services import story_leads_tactics as sheets
+from app.services import club_objectives as vision
 from app.services import world_queries as q
 
 SENIOR = ("league", "cup", "continental", "national_teams")
@@ -106,8 +111,28 @@ class _World:
         self._crowd: dict[int, float] | None = None
         self._levels: dict[int, dict[int, tuple[int, int | None]]] = {}
 
+    @cached_property
+    def leagues(self) -> set[int]:
+        """League IDs from season history, shared for this discovery window."""
+        return q.league_uids(self.c)
+
     def rows(self, sql: str, **params):
         return q._rows(self.c, sql, **params)
+
+    def played_season(self, team: int | None = None) -> int:
+        """The season whose games have begun for the team (any team when None): in the summer the new season has not
+        started, so its numbers are all zero, and the season just ended is the one to tell (23 Nov 2026: in July Billy
+        Laing "made no league starts this season", read from the 2064/65 season nobody had played yet)."""
+        key = ("_played", team)
+        if key not in self.__dict__:
+            begun = self.rows("select 1 from player_seasons where season_start = :s and kind = 1 and starts > 0"
+                              + (" and team_uid = :t" if team else "") + " limit 1", s=self.season, t=team)
+            self.__dict__[key] = self.season if begun else self.season - 1
+        return self.__dict__[key]
+
+    def season_name(self, season: int) -> str:
+        """A season by its name, never "this season" (the user: "a year straddles two seasons")."""
+        return q.season_label(season) + (" (the season just ended; the new one has not started)" if season < self.season else "")
 
     def team(self, uid: int | None) -> dict:
         if uid and uid not in self._teams:
@@ -182,8 +207,12 @@ def find_leads(connection: Connection, since: date, until: date, followed: tuple
     for finder in (_titles, _giant_killings, _big_wins, _promotions_and_relegations, _transfers, _spending, _rising_stars,
                    _scouting, _academy_scorers, _awards, _milestones, _club_scorers, _careers_ended, _legends, _legend_profiles,
                    _dynasties, _great_finals, _appointments, _where_are_they_now, _anniversaries, _performances, _sendings_off, _goal_awards,
-                   _smash_and_grabs, *now.FINDERS, *sheets.FINDERS, *dressing.FINDERS, crisis.crises, squads.squads, money.accounts, money.docked, title.clinched):
+                   _smash_and_grabs, *now.FINDERS, *sheets.FINDERS, *dressing.FINDERS, *vision.FINDERS, crisis.crises, squads.squads, money.accounts, money.docked, title.clinched, inquests.seasons):
+        started = monotonic()
         leads.extend(finder(world))
+        elapsed = monotonic() - started
+        if elapsed >= 1:
+            logging.getLogger(__name__).info("Story finder %s.%s took %.1fs", finder.__module__, finder.__name__, elapsed)
     crisis.mark(world, leads)
     leads = fold_into_matchdays(leads)
     market_seasons(world, leads)
@@ -363,15 +392,53 @@ def _giant_killings(w: _World) -> list[Lead]:
                  * (1.4 if loser_level == 1 or (loser_rep or 0) >= 8500 else 1))
         sides = (f"{w.name(winner)} (level {winner_level}) beat {w.name(loser)} (level {loser_level})" if level_gap >= 2
                  else f"{w.name(winner)} beat {w.name(loser)}")
-        leads.append(Lead("giant_killing", f"{sides} {scored}-{conceded}{how} in the {comp['name']}",
+        tie = two_legs(w, f)
+        out_anyway = bool(tie and tie.get("through", "").startswith(w.name(loser) + " go through"))
+        if out_anyway:
+            score *= 0.5  # a win on the night, out of the tie: a consolation, not an upset
+        leads.append(Lead("giant_killing", f"{sides} {scored}-{conceded}{how} in the {comp['name']}"
+                          + (f"; {w.name(loser)} go through on aggregate" if out_anyway else ""),
                           date.fromisoformat(str(f["date"])), score,
                           {"competition": comp["name"], "date": str(f["date"]), "winner": w.name(winner), "winner_level": winner_level,
                            "loser": w.name(loser), "loser_level": loser_level, "winner_reputation": winner_rep,
                            "loser_reputation": loser_rep, "score": f"{scored}-{conceded}", "decided": how.strip(" ,") or None,
-                           "attendance": f["attendance"]},
+                           "attendance": f["attendance"], **({"the_tie": tie} if tie else {})},
                           [f"match:{f['date']}:{f['home_uid']}:{f['away_uid']}", f"club:{winner}", f"club:{loser}"],
                           w.beats_for(winner, loser, competition_uid=f["competition_uid"])))
     return sorted(leads, key=lambda lead: -lead.score)[:30]
+
+
+TIE_DAYS = 21  # the most days between the two legs of a tie
+
+
+def two_legs(w, f: dict) -> dict | None:
+    """A cup game that is one leg of a two-legged tie, in words: which leg, the other leg, the aggregate after this game
+    and who went through. None for a one-game tie. 25 Nov 2026: Hibernian 3-1 Hamburger SV, a qualifying second leg after
+    Hamburg's 5-1, was told as one game, and the paper wrote of "a five-goal cushion gone" and "a fight on their hands"
+    in a tie Hamburg had won 6-4."""
+    day = date.fromisoformat(str(f["date"])[:10])
+    others = [g for g in w.rows("select * from fixtures where competition_uid = :c and id != :i and date >= :a and date <= :b "
+                                "and ((home_uid = :h and away_uid = :x) or (home_uid = :x and away_uid = :h))",
+                                c=f["competition_uid"], i=f["id"], a=str(day - timedelta(days=TIE_DAYS)),
+                                b=str(day + timedelta(days=TIE_DAYS)), h=f["home_uid"], x=f["away_uid"])
+              if g["home_uid"] == f["away_uid"]]  # the other leg: the sides swap grounds (a replay at the same ground is not one)
+    if len(others) != 1:
+        return None
+    other = others[0]
+    first = str(other["date"]) < str(f["date"])
+    if first and other["home_goals"] is None:
+        return None
+    if not first:
+        return {"leg": "the first of two legs", "second_leg": f"at {w.name(other['home_uid'])} on {str(other['date'])[:10]}"}
+    (tie,) = q.ties([other, f])
+    a, b = tie["teams"]
+    words = {"leg": "the second of two legs", "first_leg": f"{w.name(other['home_uid'])} {other['home_goals']}-{other['away_goals']} "
+                                                          f"{w.name(other['away_uid'])} on {str(other['date'])[:10]}",
+             "aggregate": f"{w.name(a)} {tie['aggregate'][0]}-{tie['aggregate'][1]} {w.name(b)}"
+                          + (f", {tie['penalties'][0]}-{tie['penalties'][1]} on penalties" if tie["penalties"] else "")}
+    if tie["winner"]:
+        words["through"] = f"{w.name(tie['winner'])} go through; the tie is over"
+    return words
 
 
 def _season_of(day: date) -> int:
@@ -583,6 +650,14 @@ SCOUT_AGES = (15, 19)
 # What a good player of each age is at today (the game's current ability, 1-200): a scout
 # judges a teenager against his age group first, and only then guesses his ceiling.
 AGE_LEVEL = {15: 60, 16: 75, 17: 90, 18: 105, 19: 115}
+
+
+def _age_level(age: int) -> int:
+    """The level of a good player of this age; past 19 it keeps rising a little to 23 (23 Nov 2026: a follow-up of a
+    player scouted at 18 found him 20, and the cycle failed with "KeyError: 20")."""
+    if age <= 19:
+        return AGE_LEVEL[max(age, 15)]
+    return AGE_LEVEL[19] + 8 * (min(age, 23) - 19)
 SCOUT_IMPRESSION = 3.0  # the lowest impression that makes a report
 SCOUT_SETTLED_DAYS = 60  # a player who moved more recently is a transfer story, not a scouting report
 SIGNED_RECENTLY_DAYS = 365  # a scouting report on a player signed this recently says so
@@ -591,14 +666,14 @@ SIGNED_RECENTLY_DAYS = 365  # a scouting report on a player signed this recently
 def scout_impression(age: int, ability: int, potential: int) -> float:
     """How strongly a teenager stands out to a scout: mostly how far ahead of his age he is now,
     then how high his ceiling looks. (18, 130, 150) scores above (17, 86, 198)."""
-    ahead = max(ability - AGE_LEVEL[age], 0) / 6
+    ahead = max(ability - _age_level(age), 0) / 6
     ceiling = max(potential - 160, 0) / 12
     return ahead + ceiling
 
 
 def level_words(age: int, ability: int) -> str:
     """A scout's tag for the game's current ability, against his age group (for ranking; writers get scout_view)."""
-    ahead = ability - AGE_LEVEL[age]
+    ahead = ability - _age_level(age)
     for floor, tag in ((30, "far ahead"), (15, "well ahead"), (0, "on track")):
         if ahead >= floor:
             return tag
@@ -661,7 +736,7 @@ def _scouting(w: _World) -> list[Lead]:
                  # never reaches the writer; the level reaches him as one scout's words, different for each player.
                  "scout_view": random.Random(r["fm_uid"]).choice(SCOUT_VIEWS[level]),
                  "standout_traits": strengths or None,
-                 "this_season": {"season": q.season_label(season),
+                 "his_season": {"season": w.season_name(season),
                                  "by_club": [{"club": p["team"], "games": p["games"] or 0, "goals": p["goals"] or 0} for p in played]},
                  **_his_games(w, r["fm_uid"], season)}
         if moved and moved["kind"] != 14 and (w.until - date.fromisoformat(str(moved["date"])[:10])).days < SIGNED_RECENTLY_DAYS:
@@ -687,7 +762,7 @@ def _his_games(w: _World, person: int, season: int) -> dict:
     lines = [f"{r['played_on']}, {r['team']} v {r['opponent'] or 'unknown'}: {r['minutes']} minutes, {r['goals'] or 0} goals, {r['assists'] or 0} assists"
              + (f", rating {r['rating']:.1f}" if r["rating"] else "") for r in played[:SCOUT_GAMES]]
     unused = sum(1 for r in rows if r["status"] == "unused")
-    facts = {"his_games_this_season": lines or "none: he has not played a game this season",
+    facts = {"his_games": lines or f"none: he has not played a game in {q.season_label(season)}", "his_games_season": w.season_name(season),
              "games_he_sat_out_as_an_unused_substitute": unused or None}
     if played and rows and rows[0]["status"] != "played":
         facts["his_teams_newest_game"] = f"{rows[0]['played_on']}, {rows[0]['team']} v {rows[0]['opponent'] or 'unknown'}: he was {rows[0]['status']}"
@@ -826,8 +901,11 @@ def _club_scorers(w: _World) -> list[Lead]:
         best, second = rows[0], rows[1] if len(rows) > 1 else None
         if not best["now"] or not second or best["total"] - best["now"] > second["total"]:
             continue
-        name = w.rows("select name from people where fm_uid = :p", p=best["person_uid"])[0]["name"]
-        previous = w.rows("select name from people where fm_uid = :p", p=second["person_uid"])[0]["name"]
+        names = {r["fm_uid"]: r["name"] for r in w.rows("select fm_uid, name from people where fm_uid in (:a, :b)",
+                                                         a=best["person_uid"], b=second["person_uid"])}
+        if not names.get(best["person_uid"]) or not names.get(second["person_uid"]):
+            continue  # a player the save no longer names (22 Nov 2026: "list index out of range" in the news cycle)
+        name, previous = names[best["person_uid"]], names[second["person_uid"]]
         score = 10 * (2.5 + (w.rep(club) or 0) / 3000)
         leads.append(Lead("club_record", f"{name} becomes {w.name(club)}'s all-time top scorer: {best['total']} goals, past "
                                          f"{previous} ({second['total']})", w.until, score,
@@ -855,12 +933,24 @@ def _careers_ended(w: _World) -> list[Lead]:
         for r in w.rows("select ps.person_uid, p.name, count(distinct ps.season_start) seasons, sum(ps.starts + ps.substitute_appearances) games, "
                         f"sum(ps.goals) goals from player_seasons ps join people p on p.fm_uid = ps.person_uid where ps.person_uid in ({marks}) "
                         "and ps.kind in (1, 2, 3) group by ps.person_uid having seasons >= 12 and games >= 300"):
-            titles = sum(1 for h in q.player_honours(w.c, r["person_uid"]) if h["place"] == 1)
+            titles = sum(1 for h in q.player_honours(w.c, r["person_uid"], w.leagues) if h["place"] == 1)
             score = 10 * (2.2 + r["games"] / 400 + titles / 12 + max(r["goals"] - 200, 0) / 150)
-            leads.append(Lead("career_end", f"{r['name']}: no games since {q.season_label(season - 1)} after {r['seasons']} seasons, "
-                                            f"{r['games']} games, {r['goals']} goals, {titles} trophies",
+            last = q.season_label(season - 1)
+            final = w.rows("select team_uid, sum(starts) starts, sum(substitute_appearances) subs, sum(goals) goals from player_seasons "
+                           "where person_uid = :p and season_start = :s and kind in (1, 2, 3) group by team_uid "
+                           "order by sum(starts + substitute_appearances) desc", p=r["person_uid"], s=season - 1)
+            played = [f for f in final if (f["starts"] or 0) + (f["subs"] or 0) > 0]
+            # 23 Nov 2026: "no games since 2063/64" was read as no games IN 2063/64 ("a farewell that never came"; Robles
+            # played 26 games for Everton, Crichton 22 for Real Madrid); the lead now says what his last season was
+            last_words = "; ".join(f"{(f['starts'] or 0) + (f['subs'] or 0)} games ({f['starts'] or 0} starts, {f['subs'] or 0} from the bench), "
+                                   f"{f['goals'] or 0} goals for {w.name(f['team_uid'])}" for f in played) or "no club games recorded"
+            leads.append(Lead("career_end", f"{r['name']} retires after {last}: {r['seasons']} seasons, {r['games']} games, "
+                                            f"{r['goals']} goals, {titles} trophies",
                               w.until, score, {"player": r["name"], "seasons": r["seasons"], "games": r["games"], "goals": r["goals"],
-                                               "trophies": titles, "last_season": q.season_label(season - 1)},
+                                               "trophies": titles, "last_season": last, f"his_last_season_{last}": last_words,
+                                               "how_it_ended": (f"he played on to the end of {last}, then left the game" if played else
+                                                                f"he was registered with a club in {last} but played no games, then left the game")
+                                                               + ": no club now and no longer a player. The save does not record his last game or any send-off."},
                               [f"person:{r['person_uid']}"], {"world", "history"}))
     return sorted(leads, key=lambda lead: -lead.score)[:8]
 
@@ -926,7 +1016,7 @@ def _legend_profiles(w: _World) -> list[Lead]:
     leads = []
     for r in careers:
         uid = r["person_uid"]
-        honours = [h for h in q.player_honours(w.c, uid) if h["place"] == 1]
+        honours = [h for h in q.player_honours(w.c, uid, w.leagues) if h["place"] == 1]
         clubs = w.rows("select team_uid, min(season_start) first, max(season_start) last, sum(starts + substitute_appearances) games, "
                        "sum(goals) goals from player_seasons where person_uid = :p and kind in (1, 2, 3) group by team_uid "
                        "having games > 0 order by games desc limit 4", p=uid)

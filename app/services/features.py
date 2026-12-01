@@ -27,7 +27,15 @@ COLUMNIST = {"id": None, "name": "Teodor Albescu",
                        "good or bad; never tells two trips the same way."}
 TRIPS_REMEMBERED = 6  # the earlier stops the column carries
 NO_RETURN_TRIPS = 8  # the same country is not visited again within this many trips
-NEAR_KM = 1_500  # a stop within this of the last is "near"; two of three trips stay near, the third may jump
+NEAR_KM = 1_500  # a stop within this of the last is "near": a train, a bus, a short flight
+# how far he can go (23 Nov 2026, the user: "travelling huge distances across the globe in a way that's hard to fathom over
+# a week's time": Samoa to Ireland in five days, London to Uruguay in eight): near within a week and a half; up to LONG_KM
+# after LONG_DAYS; another continent only after FAR_DAYS, and only FAR_EVERY trips after the last such journey
+LONG_DAYS, LONG_KM = 10, 4_000
+FAR_DAYS, FAR_EVERY = 21, 6
+HISTORY_EVERY = 3  # the club's past is told at length one trip in three; on the others it is a line at most (the formula)
+ROAD_MEMORIES = 2  # his own memories of earlier trips offered to a column
+TRAVEL_MODEL = "deepseek-v4-pro"  # the column is written by DeepSeek Pro when it has a key (23 Nov 2026)
 SMALL_CROWD = 12_000  # a ground this small is one kind of day out; a full big ground (FULL_HOUSE) is the other
 FULL_HOUSE = 40_000
 RARE_DESTINATION = 2  # a country with this many games or fewer in the cycle's pool is a rarer trip, worth the journey
@@ -75,6 +83,7 @@ def published_trips() -> list[dict]:
             first = next((line for line in body if not _heading(line)), "")
             trips.append({**stop, "trip": len(trips) + 1, "headline": article.headline,
                           "this_trip": (article.lead or {}).get("facts", {}).get("this_trip") or {},
+                          "road": (article.lead or {}).get("facts", {}).get("his_memories_of_the_road") or [],
                           "opened_with": re.split(r"(?<=[.!?])\s", first, maxsplit=1)[0][:240],
                           "how_it_ran": " ".join(re.split(r"(?<=[.!?])\s", line, maxsplit=1)[0] for line in body if not _heading(line))[:HOW_IT_RAN_CHARS],
                           "headings": [line.strip("*# ") for line in body if _heading(line)]})
@@ -125,6 +134,9 @@ def club_story(w, team_uid: int, club_uid: int | None, brief: bool = False) -> d
         story["legends_and_icons"] = [r["name"] + (f" ({r['reason_name']})" if r.get("reason_name") else "")
                                       for r in (relations["Legend"] + relations["Icon"])[:6]] or None
         story["rivals"] = [r["name"] for r in relations["Rival"][:4]] or None
+        from app.services import club_objectives
+
+        story.update(club_objectives.facts_for(w.c, club_uid, getattr(w, "until", None) or q.game_date(w.c)))  # the board's and supporters' objectives (Club Vision)
     if club_uid and not brief:
         story["most_appearances"] = [f"{r['name']}: {r['apps']} games over {r['seasons']} seasons" for r in overview["most_apps"][:4]] or None
         story["top_scorers"] = [f"{r['name']}: {r['goals']} league goals" for r in overview["top_scorers"][:3] if r["goals"]] or None
@@ -142,6 +154,11 @@ def _rivalry(w, f: dict) -> str | None:
         r = q.rivalry(w.c, a, b) if a and b else None
         if r:
             said.append(f"{name_a} count {name_b} a rival" + (f" ({r['reason']})" if r["reason"] else ""))
+        from app.services import club_objectives
+
+        wish = club_objectives.rival_wish(w.c, a, b)
+        if wish:
+            said.append(f"{name_a}: {wish}")
     return "; ".join(said) or None
 
 
@@ -191,6 +208,51 @@ def game_kind(w, f: dict) -> str:
     return "lower_league" if (f.get("level") or 0) >= 3 else "league"
 
 
+def _venues(w, names: set[str]) -> dict[str, dict]:
+    """Each ground by its name: where it stands and its country, from the club that plays its home games there (a tournament
+    game at a neutral ground stood at the home side's own ground: "Larisa International Arena in Republic of Ireland")."""
+    if not names:
+        return {}
+    marks = ",".join("'" + n.replace("'", "''") + "'" for n in names)
+    found = {}
+    for r in w.rows(f"select r.stadium name, h.stadium_uid, coalesce(cl.league_nation_uid, cl.nation_uid) nation, s.latitude, s.longitude, count(*) n "
+                    f"from match_reports r join fixtures f on f.id = r.fixture_id join teams h on h.fm_uid = f.home_uid "
+                    f"join clubs cl on cl.fm_uid = h.club_uid join stadiums s on s.fm_uid = h.stadium_uid "
+                    f"where r.stadium in ({marks}) group by 1, 2 order by n desc"):
+        found.setdefault(r["name"], {"latitude": r["latitude"], "longitude": r["longitude"], "nation": r["nation"]})
+    return found
+
+
+def _nation_point(w, nation: int | None) -> tuple[float, float] | None:
+    """The middle of a country's grounds: where a ground with no position of its own is taken to be (Pakistan's had none, so
+    the next trip could be anywhere)."""
+    if nation is None:
+        return None
+    cache = w.__dict__.setdefault("_nation_points", {})
+    if nation not in cache:
+        r = w.rows("select avg(s.latitude) lat, avg(s.longitude) lon from teams t join clubs cl on cl.fm_uid = t.club_uid "
+                   "join stadiums s on s.fm_uid = t.stadium_uid where coalesce(cl.league_nation_uid, cl.nation_uid) = :n", n=nation)
+        cache[nation] = (r[0]["lat"], r[0]["lon"]) if r and r[0]["lat"] is not None else None
+    return cache[nation]
+
+
+def _far_trips_since(trips: list[dict]) -> int:
+    """Trips since the last one to another continent (more than LONG_KM from the stop before it)."""
+    since = 10 ** 6  # never: as long ago as can be
+    for i in range(1, len(trips)):
+        a, b = trips[i - 1], trips[i]
+        if None not in (a.get("latitude"), b.get("latitude")) and distance_km((a["latitude"], a["longitude"]), (b["latitude"], b["longitude"])) > LONG_KM:
+            since = len(trips) - 1 - i
+    return since
+
+
+def reach_km(days: int, far_trips_since: int) -> float:
+    """How far the next stop may be, the days since the last one given."""
+    if (days >= FAR_DAYS and far_trips_since >= FAR_EVERY) or days >= 2 * FAR_DAYS:  # six weeks without a trip: never stuck on an island
+        return math.inf
+    return LONG_KM if days >= LONG_DAYS else NEAR_KM
+
+
 def this_trip(trips: list[dict], kind: str) -> dict:
     """What the desk knows of this trip: the kind of day out, and now and then an old habit of his that he may come back to. The
     rest is the writer's (9 Nov 2026: a deal of angles, shapes and mishaps had become its own formula, "can't get in, locked gate")."""
@@ -219,8 +281,31 @@ def travel_log(w) -> list:
                    "and r.stadium is not null and r.stadium != '' order by f.date", s=str(w.since), u=str(w.until))
     if not games:
         return []
-    jump = len(trips) % 3 == 2  # the third trip may jump far
-    here = (last["latitude"], last["longitude"]) if last and last.get("latitude") is not None else None
+    venues = _venues(w, {g["stadium"] for g in games})
+    for g in games:  # the ground where the game was played, and its country, not the home side's own ground
+        at = venues.get(g["stadium"])
+        if at:
+            g["latitude"], g["longitude"] = at["latitude"], at["longitude"]
+            g["home_nation"] = at["nation"] or g["home_nation"]
+        if g["latitude"] is None and (point := _nation_point(w, g["home_nation"])):
+            g["latitude"], g["longitude"] = point
+    here = (last["latitude"], last["longitude"]) if last and last.get("latitude") is not None else (
+        _nation_point(w, last.get("nation_uid")) if last else None)
+    if last:  # a game after the last trip, never before it
+        games = [g for g in games if str(g["date"])[:10] > str(last["date"])[:10]]
+    if here:  # only where he can get to from the last stop in the days between
+        far_since = _far_trips_since(trips)
+        last_day = date.fromisoformat(str(last["date"])[:10])
+
+        def reachable(g: dict) -> bool:
+            if g["latitude"] is None:
+                return False
+            days = (date.fromisoformat(str(g["date"])[:10]) - last_day).days
+            return distance_km(here, (g["latitude"], g["longitude"])) <= reach_km(days, far_since)
+
+        games = [g for g in games if reachable(g)]  # nothing within reach: no trip this cycle, he waits
+    if not games:
+        return []
     home_nations = {g["home_nation"] for g in games if w.followed(g["home_uid"])} | {g["home_nation"] for g in games if w.followed(g["away_uid"])}
     pool = Counter(g["home_nation"] for g in games)
 
@@ -230,9 +315,8 @@ def travel_log(w) -> list:
             value -= 0.8
         if g["home_nation"] in home_nations:
             value -= 0.6
-        if g["latitude"] is not None and here:
-            km = distance_km(here, (g["latitude"], g["longitude"]))
-            value += (0.6 if km <= NEAR_KM else -0.3) if not jump else (0.5 if km > NEAR_KM else 0)
+        if g["latitude"] is not None and here:  # within his reach, nearer is a little better: a column is not a flight log
+            value += 0.4 if distance_km(here, (g["latitude"], g["longitude"])) <= NEAR_KM else 0
         crowd = g["attendance"] or 0
         value += 0.4 if pool[g["home_nation"]] <= RARE_DESTINATION else 0
         value += 0.3 if crowd and (crowd <= SMALL_CROWD or crowd >= FULL_HOUSE) else 0  # a small ground or a full house: an atmosphere either way
@@ -256,12 +340,16 @@ def travel_log(w) -> list:
     journey = None
     if last and here and stadium_at:
         km = distance_km(here, stadium_at)
-        journey = f"{km:,.0f} km {bearing_words(here, stadium_at)} of the last stop, {last.get('ground')} in {last.get('club')}, {last.get('country')}"
+        days = (date.fromisoformat(str(f["date"])[:10]) - date.fromisoformat(str(last["date"])[:10])).days
+        journey = (f"{km:,.0f} km {bearing_words(here, stadium_at)} of the last stop, {last.get('ground')} in {last.get('club')}, {last.get('country')}, "
+                   f"{days} days after it" + (": a long journey, by air" if km > NEAR_KM else ""))
     level = {1: "the top division", 2: "the second division", 3: "the third division", 4: "the fourth division"}.get(f["level"]) or (
         f"division {f['level']}" if f["level"] else None)
     adjective = w.nations.get(f["home_nation"], {}).get("adjective")
     watch = w.rows("select p.name from match_reports r join people p on p.fm_uid = r.player_of_the_match_uid where r.fixture_id = :f", f=f["id"])
     told = this_trip(trips, kind)
+    history = (len(trips) + 1) % HISTORY_EVERY == 0
+    road = road_memories(trips, nation, f["date"])
     facts = {"column": COLUMN_NAME, "trip_number": len(trips) + 1, "year": w.until.year, "this_stop": stop, "this_trip": told,
              "the_last_columns": [{"headline": t["headline"], "opened_with": t.get("opened_with"), "headings": t.get("headings") or None, "how_it_ran": t.get("how_it_ran")}
                                   for t in trips[-LAST_COLUMNS:]] or None,
@@ -275,7 +363,10 @@ def travel_log(w) -> list:
                           "goals": [f"{('own goal by ' if g['kind'] == 1 else '') + (g['name'] or 'unknown')} {g['minute']}{'+' + str(g['added_time']) if g['added_time'] else ''}'{' (pen)' if g['kind'] == 2 else ''} "
                                     f"({w.name(f['home_uid'] if g['side'] == 0 else f['away_uid'])})" for g in goals] or None,
                           "how_the_goals_went_in": _how_goals_went_in(w, f)},
-             "the_home_club": club_story(w, f["home_uid"], f["home_club"]),
+             "the_home_club": club_story(w, f["home_uid"], f["home_club"], brief=not history),
+             "the_clubs_past": ("this time the club's past may have its place in the piece" if history else
+                                "this time the club's past is background: a line at most, or nothing; the last columns told it at length"),
+             "his_memories_of_the_road": road or None,
              "the_visitors": club_story(w, f["away_uid"], w.team(f["away_uid"]).get("club_uid"), brief=True),
              "their_rivalry": _rivalry(w, f),
              "meetings_before": _meetings(w, f) or None,
@@ -333,3 +424,72 @@ def interviews(w) -> list:
                           {k: v for k, v in facts.items() if v is not None}, [f"person:{p['fm_uid']}"] + ([f"club:{max(clubs, key=lambda t: clubs[t]['games'])}"] if clubs else []),
                           w.beats_for(max(clubs, key=lambda t: clubs[t]["games"])) | {"world"} if clubs else {"world"}, slug=str(p["fm_uid"])))
     return leads
+
+
+# -- his memories of the road (23 Nov 2026, the user: "travel writer should have memories") ---------------------------------
+ROAD_SUBJECT = "columnist:away-days"
+ROAD_PROMPT = (
+    "You keep a travel writer's memory. Below is one of his published columns about a trip to a football match. Keep two or "
+    "three things he lived on that trip that he could still recall years later, in passing, in another column: a person he met "
+    "(their name and what they did), a meal, a room, a journey, a moment in the crowd, something that went right or wrong. "
+    "Not the match result and not the club's history: those are kept elsewhere. Each one line, under 25 words, in the past "
+    "tense, only what the column says, with the town where it happened. "
+    'Return JSON: {"memories": [{"town": "...", "line": "..."}]}.'
+)
+
+
+def remember_trips(ask=None) -> int:
+    """His memories of each published trip not read yet, kept as memories of the column (subject ROAD_SUBJECT)."""
+    from app.extensions import db
+    from app.models.memory import Memory
+    from app.models.world_soccer_article import WorldSoccerArticle
+    from app.models.world_soccer_issue import WorldSoccerIssue
+
+    read = {s for (s,) in db.session.query(Memory.source).filter(Memory.subject == ROAD_SUBJECT)}
+    articles = [a for a in WorldSoccerArticle.query.join(WorldSoccerIssue).filter(WorldSoccerIssue.status == "published",
+                                                                                   WorldSoccerArticle.lead_key.like("travel_log:%"))
+                .order_by(WorldSoccerIssue.publication_date).all() if f"trip:{a.id}" not in read]
+    if not articles:
+        return 0
+    if ask is None:
+        from app.services import news_editor
+
+        ask = news_editor.asker()
+        if ask is None:
+            return 0
+    made = 0
+    for a in articles[:12]:
+        day = date.fromisoformat(str(((a.lead or {}).get("facts") or {}).get("this_stop", {}).get("date") or a.issue.publication_date)[:10])
+        try:
+            answer = ask([{"role": "system", "content": ROAD_PROMPT}, {"role": "user", "content": f"{a.headline}\n\n{a.body or ''}"[:9000]}])
+        except Exception:  # noqa: BLE001 - the next cycle tries again
+            continue
+        found = answer.get("memories") if isinstance(answer, dict) else None
+        lines = [f"{' '.join(str(x.get('town') or '').split()) or 'On the road'}, {day:%B %Y}: {' '.join(str(x.get('line') or '').split())}"
+                 for x in (found if isinstance(found, list) else []) if isinstance(x, dict) and x.get("line")][:3]  # the date is the trip's, never the model's
+        for n, line in enumerate(x for x in lines if 10 < len(x) <= 220):
+            db.session.add(Memory(key=f"trip:{a.id}:{n}", subject=ROAD_SUBJECT, name=COLUMN_NAME, day=day, kind="road", line=line,
+                                  weight=5, source=f"trip:{a.id}"))
+            made += 1
+        if not lines:  # nothing to keep: marked as read
+            db.session.add(Memory(key=f"trip:{a.id}:none", subject=ROAD_SUBJECT, name=COLUMN_NAME, day=day, kind="road_none", line="",
+                                  weight=0, source=f"trip:{a.id}"))
+        db.session.commit()
+    return made
+
+
+def road_memories(trips: list[dict], country: str | None, day) -> list[str]:
+    """ROAD_MEMORIES of his earlier trips for this column: of this country first, never one offered in the last columns, and
+    none of the last two trips (they are fresh in the reader's mind already)."""
+    from sqlalchemy.exc import OperationalError
+
+    from app.models.memory import Memory
+
+    try:
+        rows = Memory.query.filter(Memory.subject == ROAD_SUBJECT, Memory.kind == "road", Memory.day < day).order_by(Memory.day.desc()).all()
+    except (RuntimeError, OperationalError):
+        return []
+    offered = {line for t in trips[-LAST_COLUMNS:] for line in t.get("road") or []}
+    recent = {str(t.get("date")) for t in trips[-2:]}
+    lines = [f"{m.line}" for m in rows if m.line not in offered and str(m.day) not in recent]
+    return sorted(lines, key=lambda line: not (country and country in line))[:ROAD_MEMORIES]

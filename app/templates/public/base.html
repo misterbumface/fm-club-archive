@@ -37,6 +37,9 @@ img { display: block; max-width: 100%; }
 .tag b { color: var(--ink); font-weight: 700; margin-right: 6px; border-left: 2px solid var(--yellow); padding-left: 6px; }
 .pic { aspect-ratio: 16 / 9; width: 100%; object-fit: cover; background: var(--soft); }
 .pic.contain { object-fit: contain; background: #20242c; padding: 6%; }
+.pic.face { display: block; position: relative; overflow: hidden; background: #20242c; }
+.pic.face::before { content: ""; position: absolute; inset: -12%; background: var(--behind) center / cover; filter: blur(22px) brightness(.75); }
+.pic.face img { position: relative; display: block; height: 100%; width: auto; max-width: 100%; margin: 0 auto; object-fit: contain; }
 .pic.empty { display: grid; place-items: center; background: #20242c; color: var(--yellow); font-weight: 700; font-size: 28px; letter-spacing: .04em; }
 .card h3 { font-size: 18px; line-height: 1.25; margin: 10px 0 6px; }
 .card p { margin: 0 0 6px; color: var(--muted); font-size: 15px; }
@@ -50,6 +53,16 @@ h1.page { font-size: 34px; margin: 26px 0 18px; }
 .thub-cols h3 { margin: 0 0 6px; font-size: 14px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
 .thub-cols ul.games { margin: 0; }
 .thub-cols > * { min-width: 0; }  /* a long name never widens the phone page */
+.thub-radio { position: absolute; opacity: 0; pointer-events: none; }  /* tabs without a script (23 Nov 2026) */
+.thub-tabs { display: flex; margin: -16px -18px 14px; border-bottom: 2px solid var(--ink); overflow-x: auto; }
+.thub-tabs label { padding: 10px 16px; font-weight: 700; font-size: 15px; cursor: pointer; white-space: nowrap; }
+.thub-tabs label:hover { text-decoration: underline; }
+.thub.tabbed .thub-panel { display: none; }
+.thub.tabbed .thub-head h2 > a { display: none; }  /* the tab names it */
+.thub.tabbed .thub-head h2 small { margin-left: 0; }
+#thub-1:checked ~ #thub-panel-1, #thub-2:checked ~ #thub-panel-2, #thub-3:checked ~ #thub-panel-3, #thub-4:checked ~ #thub-panel-4 { display: block; }
+#thub-1:checked ~ .thub-tabs label[for=thub-1], #thub-2:checked ~ .thub-tabs label[for=thub-2], #thub-3:checked ~ .thub-tabs label[for=thub-3], #thub-4:checked ~ .thub-tabs label[for=thub-4] { background: var(--ink); color: var(--soft); }
+#thub-1:focus-visible ~ .thub-tabs label[for=thub-1], #thub-2:focus-visible ~ .thub-tabs label[for=thub-2], #thub-3:focus-visible ~ .thub-tabs label[for=thub-3], #thub-4:focus-visible ~ .thub-tabs label[for=thub-4] { outline: 3px solid var(--yellow); outline-offset: -3px; }
 .ours.best .club { display: block; font-size: 12px; color: var(--muted); }
 .ours.best td:first-child a { white-space: nowrap; }
 .ours.best img.crest { margin-right: 0; }

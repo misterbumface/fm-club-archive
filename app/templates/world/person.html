@@ -35,7 +35,7 @@
       <div class="fact"><b>{{ career.totals.goals }}</b><span>league goals</span></div>
       <div class="fact"><b>{{ cabinet|sum(attribute='count') }}</b><span>trophies</span></div>
       <div class="fact"><b>{{ awards|sum(attribute='wins') }}</b><span>awards won</span></div>
-      {% if career.totals.national_apps %}<div class="fact"><b>{{ career.totals.national_apps }}</b><span>national-team games · {{ career.totals.national_goals }} goals</span></div>{% endif %}
+      {% if career.totals.national_apps %}<div class="fact"><b>{{ career.totals.national_apps }}</b><span>caps · {{ career.totals.national_goals }} goals{% if career.totals.u21_apps %} · U21 {{ career.totals.u21_apps }} caps, {{ career.totals.u21_goals }} goals{% endif %}</span></div>{% endif %}
     </div>
     {% set feelings = club_feelings|selectattr('group', 'in', ('Legend', 'Icon'))|list
                      + club_feelings|selectattr('group', 'equalto', 'Favoured')|selectattr('level', 'ge', 50)|list
@@ -145,14 +145,13 @@
 {% else %}<td colspan="12" class="muted">{{ g.status_word }}</td>{% endif %}</tr>{% endfor %}</table></div>{% endfor %}{% endif %}
 <h2>Career <small>the latest season first; league games, all club competitions and the national team on the right</small></h2>
 <div class="card"><table>
-  <tr><th>Season</th><th>Club</th><th class="n">Apps</th><th class="n">Goals</th><th class="n">Assists</th><th class="n">PoM</th><th class="n">Rating</th><th class="n">All apps</th><th class="n">All goals</th><th class="n">Nat. team</th><th>Won</th></tr>
+  <tr><th>Season</th><th>Club</th><th class="n">Apps</th><th class="n">Goals</th><th class="n">Assists</th><th class="n">PoM</th><th class="n">Rating</th><th class="n">All apps</th><th class="n">All goals</th><th>Won</th></tr>
   {% for r in career.rows|reverse %}<tr{% if r.won %} class="hl"{% endif %}>
     <td>{{ r.season|season }}</td><td>{{ m.team(r.team_uid, teams, r.season) }}</td>
     <td class="n">{{ r.apps }}{% if r.subs %} <span class="muted">({{ r.subs }})</span>{% endif %}</td><td class="n">{{ r.goals }}</td><td class="n">{{ r.assists }}</td>
     <td class="n">{{ r.pom }}</td><td class="n">{{ r.rating or '—' }}</td><td class="n">{{ r.all_apps }}</td><td class="n">{{ r.all_goals }}</td>
-    <td class="n">{{ r.national_apps or '' }}</td>
     <td>{% for c in r.won %}<span class="pill gold">{{ competitions.get(c, {}).get('short_name', '') }}</span> {% endfor %}</td></tr>
-  {% else %}<tr><td colspan="11" class="muted">No season statistics.</td></tr>{% endfor %}
+  {% else %}<tr><td colspan="10" class="muted">No season statistics.</td></tr>{% endfor %}
 </table></div>
 <div class="grid">
 <section><h2>Awards <small>{{ awards|sum(attribute='wins') }} won, {{ awards|sum(attribute='podiums') }} other podium places</small></h2>

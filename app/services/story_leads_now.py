@@ -720,12 +720,13 @@ def injury_blows(w) -> list:
         back = date.fromisoformat(str(r["injured_on"])[:10]) + timedelta(days=r["days"])
         missed = w.rows("select count(*) n from fixtures where (home_uid = :t or away_uid = :t) and date > :u and date < :b",
                         t=team, u=str(w.until), b=str(back))[0]["n"]
+        played_in = w.played_season(team)
         season = w.rows("select sum(starts + substitute_appearances) games, sum(goals) goals from player_seasons where person_uid = :p "
-                        "and season_start = :y and kind in (1, 2, 3)", p=r["person_uid"], y=w.season)[0]
+                        "and season_start = :y and kind in (1, 2, 3)", p=r["person_uid"], y=played_in)[0]
         position = position_words(q.main_positions(w.c, [r["person_uid"]]).get(r["person_uid"]))
         facts = {"player": r["name"], "club": w.name(team), "position": position, "injury": r["injury"], "injured_on": str(r["injured_on"]),
                  "expected_out_days": r["days"], "back_about": str(back), "club_games_he_misses": missed,
-                 "this_season": f"{season['games'] or 0} games, {season['goals'] or 0} goals"}
+                 "his_season": f"{w.season_name(played_in)}: {season['games'] or 0} games, {season['goals'] or 0} goals"}
         league, _ = w.level(team, w.season)
         leads.append(Lead("injury_blow", f"{r['name']} ({w.name(team)}) out about {r['days']} days: {r['injury']}", w.until,
                           w.weight(league) * 10 * (0.35 + star / 20000 + min(r["days"], 120) / 300),
@@ -1303,6 +1304,46 @@ def _play_offs(w, league: int) -> set[tuple[int, int]]:
     return cache[league]
 
 
+ROUND_DAYS = 60  # the most days one round's games, legs and replays spread over
+FINAL_DRIFT = 21  # days a cup's final moves from one year to the next (the Champions League: 27 May to 2 June)
+SEMI_FINALS_BEFORE = 100  # days before the final its semi-finals can be (the Italian Cup: 78, the Copa Libertadores: 60)
+
+
+def _last_rounds(w, f: dict, day: date, ties: int) -> bool:
+    """Whether a stage of one or two ties is the final or a semi-final. 24 Nov 2026: Marseille v Vitesse, a Champions
+    League qualifying round in August with only two of its ties drawn yet, was previewed as "a semi-final"; the
+    preliminary round's own final in June and the qualifying rounds of the summer before passed the old count too.
+    A cup with a past final keeps its calendar: the final within FINAL_DRIFT days of a year after the last one, the
+    semi-finals in the SEMI_FINALS_BEFORE days before it. A new competition is judged by its bracket."""
+    last = w.rows("select max(decided_on) d from competition_editions where competition_uid = :c and decided_on < :d",
+                  c=f["competition_uid"], d=str(day - timedelta(days=120)))
+    if not last or not last[0]["d"]:
+        return _fed_by_a_full_round(w, f, day, ties)
+    expected = date.fromisoformat(str(last[0]["d"])[:10]) + timedelta(days=365)
+    if ties == 1:
+        return abs((day - expected).days) <= FINAL_DRIFT
+    return -SEMI_FINALS_BEFORE <= (day - expected).days <= FINAL_DRIFT // 3
+
+
+def _fed_by_a_full_round(w, f: dict, day: date, ties: int) -> bool:
+    """For a new competition: a stage of one or two ties is the final or a semi-final when an earlier stage of the
+    edition had twice the ties and every team of this stage played in it (a quarter-final's replays are a stage of
+    their own, so any earlier stage will do). A one-game competition (a super cup) has a final only."""
+    rows = w.rows("select stage, date, home_uid, away_uid from fixtures where competition_uid = :c and date >= :a and date <= :b",
+                  c=f["competition_uid"], a=str(day - timedelta(days=200)), b=str(day + timedelta(days=200)))
+    pairs: dict = {}
+    first: dict = {}
+    for r in rows:
+        pairs.setdefault(r["stage"], set()).add(frozenset((r["home_uid"], r["away_uid"])))
+        first[r["stage"]] = min(first.get(r["stage"], str(r["date"])), str(r["date"]))
+    mine = pairs.get(f["stage"], set())
+    if len(pairs) == 1:
+        return ties == 1  # a one-game competition (a super cup): its only stage is the final
+    teams = {t for pair in mine for t in pair}
+    return any(len(pairs[s]) == 2 * ties and teams <= {t for pair in pairs[s] for t in pair}
+               for s in pairs if first[s] < first[f["stage"]])
+
+
 def _drama(w, f: dict, table: list[dict], place: dict[int, int]) -> tuple[float, dict]:
     """The bonus and the facts of a game's drama: a title decider, a relegation six-pointer, a cup final or semi-final, a
     run at stake, a manager's or a player's return to his old club, a scoring record or a hundredth cap within reach."""
@@ -1337,13 +1378,12 @@ def _drama(w, f: dict, table: list[dict], place: dict[int, int]) -> tuple[float,
     comp = w.comp(league)
     if comp.get("scope") in ("cup", "continental") and f["stage"] is not None:
         day = date.fromisoformat(str(f["date"])[:10])
+        # the game numbers a stage the same every year (the Super Cup is stage 59 each August): one round's days only
         ties = w.rows("select count(distinct min(home_uid, away_uid) || '-' || max(home_uid, away_uid)) n from fixtures where competition_uid = :c "
-                      "and stage = :s and date >= :a and date <= :b", c=league, s=f["stage"], a=str(day - timedelta(days=200)),
-                      b=str(day + timedelta(days=200)))[0]["n"]
-        if ties == 1:
-            facts["round"], bonus = "the final", bonus + DRAMA["final"]
-        elif ties == 2:
-            facts["round"], bonus = "a semi-final", bonus + DRAMA["semi_final"]
+                      "and stage = :s and date >= :a and date <= :b", c=league, s=f["stage"], a=str(day - timedelta(days=ROUND_DAYS)),
+                      b=str(day + timedelta(days=ROUND_DAYS)))[0]["n"]
+        if ties in (1, 2) and _last_rounds(w, f, day, ties):
+            facts["round"], bonus = ("the final", bonus + DRAMA["final"]) if ties == 1 else ("a semi-final", bonus + DRAMA["semi_final"])
     for side, team, other in (("home", home, away), ("away", away, home)):
         run = _run_at_stake(w, team)
         if run and comp.get("scope") == "continental":
@@ -1423,11 +1463,12 @@ def _returns(w, team: int, other: int) -> tuple[list[str] | None, str]:
 def _record_chance(w, team: int, league: int, comp: dict) -> str | None:
     """A current player within a goal of the club's all-time scoring record, or a player on 99 caps in an international."""
     if comp.get("scope") == "national_teams":
-        caps = w.rows("select p.name, sum(ps.starts + ps.substitute_appearances) caps from national_squads s join people p on p.fm_uid = s.person_uid "
-                      "join player_seasons ps on ps.person_uid = p.fm_uid and ps.kind = 4 "  # the save counts a cap at the club he was at, so not by team
-                      "where s.team_uid = :t and s.as_of = (select max(as_of) from national_squads where team_uid = :t and as_of <= :u) "
-                      "group by p.fm_uid having caps = 99", t=team, u=str(w.until))
-        return f"{caps[0]['name']} would win his 100th cap" if caps else None
+        squad = w.rows("select p.fm_uid, p.name from national_squads s join people p on p.fm_uid = s.person_uid "
+                       "where s.team_uid = :t and s.as_of = (select max(as_of) from national_squads where team_uid = :t and as_of <= :u)",
+                       t=team, u=str(w.until))
+        totals = q.caps_of(w.c, [p["fm_uid"] for p in squad])  # the game's own caps (23 Nov 2026)
+        on_99 = [p for p in squad if (totals.get(p["fm_uid"]) or {}).get("caps") == 99 and not totals[p["fm_uid"]].get("approximate")]
+        return f"{on_99[0]['name']} would win his 100th cap" if on_99 else None
     scorers = w.rows("select ps.person_uid, p.name, p.team_uid now_at, sum(ps.goals) goals from player_seasons ps join people p on p.fm_uid = ps.person_uid "
                      "where ps.team_uid = :t and ps.kind in (1, 2, 3) group by ps.person_uid order by goals desc limit 2", t=team)
     if len(scorers) < 2 or scorers[0]["goals"] < RECORD_FLOOR:
@@ -1815,7 +1856,8 @@ def scouting_follow_ups(w) -> list:
                 continue
             p = p[0]
             said = (article.lead or {}).get("facts", {})
-            age = w.until.year - p["birth_date"].year - ((w.until.month, w.until.day) < (p["birth_date"].month, p["birth_date"].day)) if p["birth_date"] else None
+            born = date.fromisoformat(str(p["birth_date"])[:10]) if p["birth_date"] else None  # sqlite gives a text date (23 Nov 2026 failure)
+            age = w.until.year - born.year - ((w.until.month, w.until.day) < (born.month, born.day)) if born else None
             moves = w.rows("select t.date, t.kind, t.fee, f.name from_name, o.name to_name from transfers t left join teams f on f.fm_uid = t.from_uid "
                            "left join teams o on o.fm_uid = t.to_uid where t.person_uid = :p and t.date > :s and t.date <= :u order by t.date",
                            p=person, s=str(printed), u=str(w.until))
@@ -1828,7 +1870,7 @@ def scouting_follow_ups(w) -> list:
             team = w.team(p["team_uid"])
             facts = {"player": p["name"], "age_now": age, "team_now": team.get("name"), "years_since_our_report": stage,
                      "what_we_said": {"published": str(printed), "headline": article.headline, "standfirst": article.standfirst,
-                                      **{k: said[k] for k in ("age", "team", "scout_view", "standout_traits", "this_season", "signed") if k in said}},
+                                      **{k: said[k] for k in ("age", "team", "scout_view", "standout_traits", "his_season", "signed") if k in said}},
                      "moves_since": [f"{m['date']}: {q.TRANSFER_KINDS.get(m['kind'], 'moved').lower()} from {m['from_name'] or 'no club'} to {m['to_name'] or 'no club'}"
                                      + (f", £{m['fee'] / 1e6:.1f}m" if m["fee"] else "") for m in moves] or None,
                      "seasons_since": [f"{q.season_label(r['season_start'])}, {r['team']}: {r['games'] or 0} games, {r['goals'] or 0} goals, {r['assists'] or 0} assists"
@@ -1925,14 +1967,15 @@ def contracts_running_down(w) -> list:
         age = q.age_on(r["birth_date"], w.until) if r["birth_date"] else None
         if age and age >= RUNNING_DOWN_AGE:
             continue
+        played_in = w.played_season(r["team_uid"])
         season = w.rows("select sum(starts) starts, sum(starts + substitute_appearances) games, sum(goals) goals from player_seasons "
-                        "where person_uid = :p and team_uid = :t and season_start = :s and kind in (1, 2, 3)", p=r["person_uid"], t=r["team_uid"], s=w.season)
+                        "where person_uid = :p and team_uid = :t and season_start = :s and kind in (1, 2, 3)", p=r["person_uid"], t=r["team_uid"], s=played_in)
         if not season or (season[0]["starts"] or 0) < RUNNING_DOWN_STARTS:
             continue
         facts = {"player": r["name"], "position": _position_words(w, r["person_uid"]), "age": age, "club": r["club"], "wage": q.wage_words(r["wage"]),
                  "deal_ends": str(r["expires"]),
                  "deal_signed": str(r["signed"]) if r["signed"] else None, "mood": _happiness_word(r["happiness"]),
-                 "this_season": f"{season[0]['games']} games, {season[0]['starts']} starts, {season[0]['goals'] or 0} goals",
+                 "his_season": f"{w.season_name(played_in)}: {season[0]['games']} games, {season[0]['starts']} starts, {season[0]['goals'] or 0} goals",
                  "months_left": max(1, round((date.fromisoformat(str(r["expires"])[:10]) - w.until).days / 30))}
         leads.append(Lead("contract_running_down", f"{r['name']}'s {r['club']} deal runs out on {r['expires']}", w.until, 10 * 8 * RUNNING_DOWN_SIZE,
                           {k: v for k, v in facts.items() if v is not None}, [f"person:{r['person_uid']}", f"club:{r['team_uid']}"],
@@ -2184,7 +2227,7 @@ def tired_legs(w) -> list:
         if len(games) < TIRED_GAMES:
             continue
         season = w.rows("select avg(mp.rating) r from match_players mp join fixtures f on f.id = mp.fixture_id where mp.person_uid = :p "
-                        "and mp.played > 0 and f.date >= :s and mp.rating > 0", p=r["person_uid"], s=f"{w.season}-07-01")[0]["r"]
+                        "and mp.played > 0 and f.date >= :s and mp.rating > 0", p=r["person_uid"], s=f"{w.played_season(r['team_uid'])}-07-01")[0]["r"]
         recent = [g["rating"] for g in games[-5:] if g["rating"]]
         coming = w.rows("select count(*) n from fixtures where (home_uid = :t or away_uid = :t) and date > :u and date <= :e",
                         t=r["team_uid"], u=str(w.until), e=str(w.until + timedelta(days=14)))[0]["n"]
@@ -2196,7 +2239,7 @@ def tired_legs(w) -> list:
                  "games_in_the_last_30_days": len(games),
                  "competitions_played_in": sorted({_comp_name(w, g["competition_uid"]) for g in games if g["competition_uid"]}),
                  "average_rating_last_5": round(sum(recent) / len(recent), 2) if recent else None,
-                 "average_rating_this_season": round(season, 2) if season else None,
+                 f"average_rating_in_{q.season_label(w.played_season(r['team_uid']))}": round(season, 2) if season else None,
                  "his_clubs_games_in_the_next_14_days": coming or None, "manager": _manager(w, r["team_uid"])}
         size = 0.5 + (r["fatigue"] - TIRED_FATIGUE) / 500 + (r["reputation_world"] or 0) / 30000 + (0.3 if w.followed(r["team_uid"]) else 0)
         leads.append(Lead("tired_legs", f"{r['name']} ({w.name(r['team_uid'])}) {'jaded' if jaded else 'tiring'} after {len(games)} games in a month",

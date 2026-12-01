@@ -323,6 +323,13 @@ def test_draw_things_over_grpc_sends_the_reference_where_the_model_reads_it(sett
                                             "dt_server": "second", "dt_protocol": "grpc"})
     assert picture_makers.draw_things_grpc() and picture_makers.draw_things_url() == "https://192.168.1.20:7859"
     assert '<option value="grpc" selected>' in client.get("/settings/").data.decode()
+    monkeypatch.setattr(draw_things_grpc, "online", lambda url: True)  # gRPC names no model: the page asks whether it answers
+    assert "answering</small></summary>" in client.get("/settings/").data.decode()
+    client.post("/settings/pictures", data={"picture_maker": "draw_things", "dt_second_address": "https://192.168.1.20:7859",
+                                            "dt_server": "this", "dt_protocol": "grpc"})
+    assert picture_makers.draw_things_url() == world_portraits.DRAW_THINGS_GRPC_URL  # this Mac: its gRPC port, not 7860
+    client.post("/settings/pictures", data={"picture_maker": "draw_things", "dt_second_address": "https://192.168.1.20:7859",
+                                            "dt_server": "second", "dt_protocol": "grpc"})
     world_portraits.draw("a face", 1, model="flux_3_klein_i8x.ckpt")
     world_portraits.draw_edit("older", b"face", 1, model="flux_1_kontext_dev_q5p.ckpt")
     world_portraits.draw_edit("older", b"face", 1, model="flux_3_klein_i8x.ckpt")

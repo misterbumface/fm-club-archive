@@ -55,8 +55,12 @@
     <span class="muted">for the lead stories that have none</span></form>
   <form class="job-form" data-working="Drawing…" method="post" action="{{ url_for('news.draw_competition_pictures') }}">
     <button class="btn" type="submit" {{ 'disabled' if busy }}>Draw competition pictures</button>
-    <label><input type="number" name="count" value="6" min="1" max="24" style="width:4em"> each</label>
-    <span class="muted">for the competitions in the news: a pool their other stories share, a different one per story</span></form>
+    <label><input type="number" name="count" value="6" min="1" max="30" style="width:4em"> new for</label>
+    <select name="competition">
+      {% for c in competitions %}<option value="{{ c.uid }}">{{ c.name }} (has {{ c.have }})</option>{% endfor %}
+      <option value="">Each competition in the news ({{ competitions|length }})</option>
+    </select>
+    <span class="muted">one club in each picture, the clubs with the fewest pictures first; the stories of a competition share its pool</span></form>
   <form class="job-form" data-working="Drawing…" method="post" action="{{ url_for('news.draw_club_pictures') }}">
     <button class="btn" type="submit" {{ 'disabled' if busy }}>Draw club pictures</button>
     <label><input type="number" name="count" value="8" min="1" max="24" style="width:4em"> each</label>

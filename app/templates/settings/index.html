@@ -138,7 +138,7 @@
         </div>
 
         <details class="maker" {{ 'open' if picture_maker != 'invoke' }}>
-            <summary>Draw Things {% if dt_selected %}<small class="is-ok">answering · {{ dt_selected }}</small>{% else %}<small class="is-bad">not answering</small>{% endif %}</summary>
+            <summary>Draw Things {% if dt_online %}<small class="is-ok">answering{% if dt_selected %} · {{ dt_selected }}{% endif %}</small>{% else %}<small class="is-bad">not answering</small>{% endif %}</summary>
             <div class="archive-fields archive-fields-two">
                 <label>Server<select name="dt_server"><option value="this_mac" {{ 'selected' if not dt_on_second }}>This Mac</option><option value="second" {{ 'selected' if dt_on_second }}>Second address</option></select></label>
                 <label>API <small>gRPC keeps faces in edits</small><select name="dt_protocol"><option value="http" {{ 'selected' if not dt_grpc }}>HTTP</option><option value="grpc" {{ 'selected' if dt_grpc }}>gRPC</option></select></label>

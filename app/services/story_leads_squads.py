@@ -214,6 +214,20 @@ def _a_team(w, team: int, now: str, before: str):
     return new, old, came, went, captain_now, captain_was, followed
 
 
+LAST_RESULTS = 6
+
+
+def _last_results(w, team: int) -> list[str] | None:
+    """The side's last results, newest first (23 Nov 2026: "the men who felled the holders", Spain's true win over Romania,
+    stopped a squad story twice because its notebook held no result)."""
+    from app.services.tournament_leads import _score
+
+    rows = w.rows("select * from fixtures where (home_uid = :t or away_uid = :t) and home_goals is not null and date <= :u "
+                  "order by date desc limit :n", t=team, u=str(w.until), n=LAST_RESULTS)
+    return [f"{f['date']}: {w.name(f['home_uid'])} {_score(f)} {w.name(f['away_uid'])} ({w.comp(f['competition_uid']).get('name') or 'a game'})"
+            for f in rows] or None
+
+
 def squads(w) -> list:
     from app.services.story_leads import Lead
 
@@ -247,7 +261,7 @@ def squads(w) -> list:
                  "brought_in": [_words(p, sheets) for p in incoming[:SHOWN_IN]] or None,
                  "captain": people[captain_now]["name"] if captain_now and people.get(captain_now) else None,
                  "the_old_captain": people[captain_was]["name"] if captain_changed and people.get(captain_was) else None,
-                 "the_shape": shape}
+                 "the_shape": shape, "their_last_results": _last_results(w, team)}
         refs = [f"club:{team}", f"nation:{w.team(team).get('nation_uid') or team}"]
         beats = w.beats_for(team) | ({"home"} if followed else set()) | ({tournament_beat(next_words["the_finals_squad_for"])} if matters == FINALS else set())  # its tournament's paper too
         boost = 1.3 if followed else 1.0

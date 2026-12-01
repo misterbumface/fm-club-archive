@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import random
+from time import monotonic
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -32,7 +33,7 @@ from app.models.world_soccer_thread import WorldSoccerStoryThread
 from app.services import features, article_writer, outlets as outlet_service, story_leads, world_queries as q
 from app.services.story_leads import Lead
 from app.services.story_writer import StoryError
-from app.services import news_editor
+from app.services import news_editor, pundits
 from app.services.tournament_leads import is_tournament_beat, tier
 from app.services.world_soccer import world_ref_context
 
@@ -47,16 +48,16 @@ STANDARD_ARTICLES = 3  # after the lead
 FEATURE_BEATS = {"history"}  # outlets on these beats write features, not briefs
 WRITERS = 6  # articles written at the same time
 
-SECTIONS = {"title": "Champions", "title_clinched": "Champions", "giant_killing": "Upsets", "big_win": "Results", "rise": "Rising", "fall": "Fallen",
+SECTIONS = {"title": "Champions", "title_clinched": "Champions", "giant_killing": "Upsets", "tournament_shock": "Tournament", "big_win": "Results", "rise": "Rising", "fall": "Fallen",
             "transfer": "Transfers", "spending": "Transfers", "rising_star": "Next generation", "scouting": "Scouting", "academy": "Academy",
-            "award": "Awards", "goal_award": "Awards", "milestone": "Records", "club_record": "Records", "career_end": "Farewells",
+            "award": "Awards", "goal_award": "Awards", "milestone": "Records", "club_record": "Records", "career_end": "Farewells", "pundit_column": "Columns", "inquest": "The inquest", "pundit_joins": "Columns", "pundit_leaves": "Columns",
             "legend": "Legends", "all_time": "Legends", "anniversary": "On this day", "legend_profile": "Legends",
             "dynasty": "Dynasties", "great_final": "Great finals", "appointment": "Appointments",
             "where_now": "Where are they now", "league_round": "The round", "misfiring": "Numbers", "clinical": "Numbers", "tired_legs": "Form", "run": "Form", "derby": "Derbies", "preview": "Coming up",
             "injury_blow": "Injuries", "underperformer": "Form", "overperformer": "Form", "expectations": "Form", "check_in": "Check-in",
             "stat_watch": "Numbers", "performance": "Results", "sending_off": "Results", "smash_and_grab": "Results",
             "system_change": "Tactics", "position_change": "Tactics", "partnership": "Tactics", "tactical_trend": "Tactics",
-            "dropped": "Selection", "breakthrough": "Next generation", "unsettled": "Dressing room", "dressing_room": "Dressing room",
+            "dropped": "Selection", "breakthrough": "Next generation", "unsettled": "Dressing room", "transfer_request": "Transfers", "dressing_room": "Dressing room", "fans_objective": "Derbies", "objectives_verdict": "Form",
             "settled": "Dressing room", "expected_points": "Numbers", "continental_round": "Europe", "tie_report": "Europe", "tie_preview": "Europe",
             "knockout_round": "Europe", "knockout_preview": "Coming up",
             "european_nights": "Europe", "international_round": "International", "national_team": "International", "national_squad": "International", "squad_dropped": "International", "club_accounts": "Business", "points_docked": "Business",
@@ -77,7 +78,7 @@ ISSUE_PROMINENCE = {"lead": "lead", "standard": "standard", "brief": "brief", "f
 # The subject of a story, which ties articles into a thread across outlets and editions.
 PERSON_STORIES = {"transfer", "rising_star", "scouting", "academy", "milestone", "career_end", "legend", "legend_profile",
                   "award", "club_record", "appointment", "where_now", "injury_blow", "underperformer", "overperformer", "stat_watch",
-                  "position_change", "dropped", "breakthrough", "unsettled", "settled", "dressing_room"}
+                  "position_change", "dropped", "breakthrough", "unsettled", "transfer_request", "settled", "dressing_room"}
 EARLIER_COVERAGE = 5  # the newest earlier articles a writer sees
 
 
@@ -261,11 +262,11 @@ def printed_keys(outlet: Outlet) -> set[str]:
 
 # At most this many stories of one kind in an edition, so one kind does not fill a paper (an outlet
 # whose leads are all of one kind, like The Transfer Wire, is not limited).
-KIND_LIMITS = {"title_clinched": 2, "club_accounts": 1, "points_docked": 1, "national_squad": 3, "squad_dropped": 2, "goal_award": 1, "scouting": 3, "legend_profile": 1, "career_end": 1, "milestone": 1, "club_record": 1, "misfiring": 1, "clinical": 1, "tired_legs": 1, "academy": 2, "dynasty": 1, "great_final": 1,
+KIND_LIMITS = {"inquest": 2, "pundit_column": 1, "pundit_joins": 1, "pundit_leaves": 1, "title_clinched": 2, "club_accounts": 1, "points_docked": 1, "national_squad": 3, "squad_dropped": 2, "goal_award": 1, "scouting": 3, "legend_profile": 1, "career_end": 1, "milestone": 1, "club_record": 1, "misfiring": 1, "clinical": 1, "tired_legs": 1, "academy": 2, "dynasty": 1, "great_final": 1,
                "where_now": 1, "appointment": 2, "performance": 2, "sending_off": 1, "smash_and_grab": 1,
-               "league_round": 2, "run": 2, "derby": 2, "giant_killing": 2, "preview": 2, "injury_blow": 2, "underperformer": 1, "overperformer": 1,
+               "league_round": 2, "run": 2, "derby": 2, "giant_killing": 2, "tournament_shock": 2, "preview": 2, "injury_blow": 2, "underperformer": 1, "overperformer": 1,
                "expectations": 1, "check_in": 1, "stat_watch": 1, "system_change": 1, "position_change": 1, "dropped": 2, "breakthrough": 1,
-               "partnership": 1, "tactical_trend": 1, "big_win": 2, "unsettled": 2, "dressing_room": 1, "settled": 1, "expected_points": 1, "continental_round": 2,
+               "partnership": 1, "tactical_trend": 1, "big_win": 2, "unsettled": 2, "transfer_request": 2, "dressing_room": 1, "fans_objective": 1, "objectives_verdict": 2, "settled": 1, "expected_points": 1, "continental_round": 2,
                "tie_report": 2, "tie_preview": 2, "knockout_round": 2, "knockout_preview": 2, "european_nights": 1, "international_round": 2, "national_team": 1, "promised_report": 4, "transfer_interest": 2, "transfer_bid": 2,
                "tournament_report": 6, "tournament_preview": 4, "tournament_round_up": 1, "our_players_at_tournament": 1, "player_of_the_tournament": 1,
                "tournament_group": 8, "tournament_field": 1, "tournament_group_now": 6, "tournament_camp": 1, "tournament_fans": 1,
@@ -279,7 +280,7 @@ KIND_LIMITS = {"title_clinched": 2, "club_accounts": 1, "points_docked": 1, "nat
 NOSTALGIA = {"legend", "legend_profile", "where_now", "anniversary", "all_time", "career_end", "dynasty", "great_final"}
 SEASON_NEWS = {"title_clinched", "club_accounts", "points_docked", "league_round", "misfiring", "clinical", "tired_legs", "run", "derby", "preview", "injury_blow", "underperformer", "overperformer", "expectations", "check_in",
                "stat_watch", "title", "giant_killing", "big_win", "performance", "sending_off", "smash_and_grab", "system_change",
-               "position_change", "dropped", "breakthrough", "partnership", "unsettled", "dressing_room", "settled", "expected_points",
+               "position_change", "dropped", "breakthrough", "partnership", "unsettled", "transfer_request", "dressing_room", "settled", "expected_points", "objectives_verdict",
                "continental_round", "tie_report", "tie_preview", "knockout_round", "knockout_preview", "european_nights", "international_round", "national_team", "national_squad", "squad_dropped", "promised_report", "transfer_interest", "transfer_bid",
                "tournament_report", "tournament_preview", "tournament_round_up", "our_players_at_tournament", "player_of_the_tournament",
                "tournament_group", "tournament_field", "tournament_group_now", "tournament_camp", "tournament_fans", "tournament_crowds",
@@ -318,9 +319,9 @@ IN_SEASON_MINIMUM = {"promised_report": 2, "preview": 1, "continental_round": 1,
 HOME_MINIMUM = {"club_report": 99, "club_preview": 99}
 # A column is its own page: when the paper has a lead for it, it is printed beyond the paper's size, so the news of a
 # short cycle (three pages for four days) does not push it out. The Away Days column found no page on 1 Dec 2063.
-COLUMN_KINDS = ("travel_log",)
+COLUMN_KINDS = ("travel_log", "pundit_column")
 # Kinds with a length of their own wherever they are printed: the column, and the match-day article that covers a round.
-LONG_KINDS = {"travel_log": "column", "league_round": "matchday", "knockout_round": "matchday", "knockout_preview": "matchday"}
+LONG_KINDS = {"travel_log": "column", "pundit_column": "column", "league_round": "matchday", "knockout_round": "matchday", "knockout_preview": "matchday"}
 HOME_OTHER_NEWS = 2
 
 
@@ -468,6 +469,8 @@ def edited(plans: list[Plan], progress: Callable[[str], None] = log.info, ask=No
         for index, (lead, size) in enumerate(items):
             if index == 0:
                 sized.append((lead, LONG_KINDS.get(lead.kind, "lead")))
+            elif lead.kind in LONG_KINDS:  # a column is always its own long piece (23 Nov 2026: Away Days printed "In brief")
+                sized.append((lead, LONG_KINDS[lead.kind]))
             elif size == "brief":
                 sized.append((lead, "brief"))
             else:
@@ -538,9 +541,27 @@ def _staffed(plan: Plan, rng: random.Random | None = None) -> Plan:
     rng = rng or random.Random()
     staff = [w.as_dict() for w in plan.outlet.staff] or [article_writer.pick_writer(plan.outlet)]
     start = rng.randrange(len(staff))
-    plan.writers = [COLUMNISTS.get(lead.kind) or staff[(start + i) % len(staff)] for i, (lead, _) in enumerate(plan.items)]
+    plan.writers = [pundits.writer_for(lead) or COLUMNISTS.get(lead.kind) or staff[(start + i) % len(staff)] for i, (lead, _) in enumerate(plan.items)]
     plan.forms = article_writer.deal_forms(len(plan.items), rng)
     return plan
+
+
+def _remember(connection, since: date, until: date, leads: list, progress: Callable[[str], None]) -> None:
+    """What football remembers of the window, before the writers write (app/services/memories.py); a failure costs only
+    memories, never the papers."""
+    from app.services import memories
+
+    try:
+        made = memories.remember(connection, since, until, leads, progress=progress)
+        if not current_app.testing:
+            progress("Reviewing published stories for the writers")
+            made += memories.remember_stories(connection)
+            made += features.remember_trips()  # the travel writer's own memories of the road (23 Nov 2026)
+        if made:
+            progress(f"{made} new memories for the writers")
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+        log.exception("memories failed")
 
 
 def make_editions(since: date | None = None, until: date | None = None, progress: Callable[[str], None] = log.info,
@@ -561,13 +582,32 @@ def make_editions(since: date | None = None, until: date | None = None, progress
             until = q.game_date(connection)
     progress(f"Finding the stories from {since} to {until}")
     with db.engines[world_models.BIND].connect() as connection:
+        started = monotonic()
         leads = story_leads.find_leads(connection, since, until)
+        log.info("Story discovery completed in %.1fs (%d leads)", monotonic() - started, len(leads))
+        progress("Updating memories for the writers")
+        started = monotonic()
+        _remember(connection, since, until, leads, progress)
+        log.info("Memory phase finished in %.1fs", monotonic() - started)
+    progress("Preparing the papers and pundit columns")
     labels = {lead.facts["tournament"] for lead in leads if lead.facts.get("tournament") and any(is_tournament_beat(b) for b in lead.beats)}
     outlet_service.tournament_papers(sorted(labels, key=lambda label: (tier(label), label)))
     outlets = outlet_service.ensure_outlets()
+    try:  # the pundits (23 Nov 2026): a failure costs only their columns, never the papers
+        with db.engines[world_models.BIND].connect() as connection:
+            extra = pundits.cycle(connection, until, leads, outlets)
+        if extra:
+            progress(f"{len(extra)} stories by and about the pundits")
+        leads = leads + extra
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+        log.exception("pundits failed")
     plans = plan_editions(leads, outlets, {o.id: printed_keys(o) for o in outlets}, days=(until - since).days,
                           last_printed=last_printed_tags(until), until=until, stories=printed_stories(until))
+    progress("Selecting stories for each paper")
+    started = monotonic()
     plans = edited(plans, progress)
+    log.info("Story selection completed in %.1fs", monotonic() - started)
     result = CycleResult(since, until, leads=len(leads))
     # a writer cross-references only stories the papers print this cycle ("today's look at the dynasty" that no paper ran)
     printed_now = list({lead.key: lead for plan in plans for lead, _ in plan.items}.values())
@@ -588,6 +628,7 @@ def make_editions(since: date | None = None, until: date | None = None, progress
                 continue
             order += 1
             _add_article(issue, lead, prominence, draft, order)
+            pundits.record(lead, draft["headline"], until)
             result.written += 1
         if order:
             lead_article = min(issue.articles, key=lambda a: a.sort_order)
@@ -703,6 +744,7 @@ def rewrite_article(article: WorldSoccerArticle) -> WorldSoccerArticle:
     lead = article_writer.lead_from_dict(article.lead)
     with db.engines[world_models.BIND].connect() as connection:
         story_leads.refresh_positions(connection, lead, article.issue.knowledge_cutoff)
+        _refind(connection, lead, article.issue.knowledge_cutoff)
     prominence = LONG_KINDS.get(lead.kind) or {value: key for key, value in ISSUE_PROMINENCE.items()
                                                if key not in ("column", "matchday")}.get(article.prominence, "standard")
     writer = COLUMNISTS.get(lead.kind) or (article.writer.as_dict() if article.writer else None)  # a column keeps its columnist
@@ -711,10 +753,30 @@ def rewrite_article(article: WorldSoccerArticle) -> WorldSoccerArticle:
                                          earlier=earlier)
     article.headline, article.standfirst, article.body = draft["headline"][:300], draft["standfirst"] or None, draft["body"]
     article.model, article.byline, article.writer_id = draft["model"], draft["byline"], draft.get("writer_id")
+    if lead.kind in LONG_KINDS:  # a column printed "In brief" comes back as a column (23 Nov 2026)
+        article.prominence = ISSUE_PROMINENCE[LONG_KINDS[lead.kind]]
     article.lead = {k: v for k, v in article.lead.items() if k != "picture"} | {"facts": lead.facts} | ({"picture": draft["picture"]} if draft.get("picture") else {})
     _sync_issue_headline(article.issue)
     db.session.commit()
     return article
+
+
+def _refind(connection, lead, until: date) -> None:
+    """A tournament story's facts found again with the code of today, for the same cycle (22 Nov 2026: four Euro stories
+    called the first quarter-final "the final"; written again from their stored facts, they would have said it again)."""
+    tournament = lead.kind.startswith("tournament_") or lead.kind == "our_players_at_tournament"
+    if not tournament and lead.kind != "career_end":  # 23 Nov 2026: a retirement too ("a farewell that never came")
+        return
+    from app.services import tournament_leads
+    from app.services.story_leads import _careers_ended, _World, followed_clubs
+
+    last = (db.session.query(db.func.max(WorldSoccerIssue.knowledge_cutoff))
+            .filter(WorldSoccerIssue.knowledge_cutoff < until).scalar())
+    world = _World(connection, last or until - timedelta(days=FIRST_WINDOW_DAYS), until, followed_clubs())
+    found = tournament_leads.tournament_coverage(world) if tournament else _careers_ended(world)
+    fresh = next((f for f in found if (f.key == lead.key if tournament else f.refs[:1] == lead.refs[:1])), None)  # the player
+    if fresh is not None:
+        lead.headline, lead.facts = fresh.headline, fresh.facts
 
 
 def move_article(article: WorldSoccerArticle, step: int) -> None:

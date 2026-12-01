@@ -2,7 +2,7 @@
 {% import "public/_parts.html" as p with context %}
 {% block when %}{% if top %}{{ top[0].issue.publication_date.strftime('%A %-d %B %Y') }}{% endif %}{% endblock %}
 {% block body %}
-{% if hub %}{{ p.tournament_hub(hub) }}{% endif %}
+{% if hubs %}{{ p.tournament_hubs(hubs) }}{% endif %}
 {% if not top %}<h1 class="page">No stories yet</h1><p>The first editions are being written.</p>{% else %}
 <div class="front"><div>
 <section class="top">

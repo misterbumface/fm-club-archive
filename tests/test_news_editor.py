@@ -148,3 +148,19 @@ def test_a_tournament_game_is_not_shared_with_a_paper_of_neither_side(app):
     edited = {p.outlet.slug: p for p in editions.edited(plans, ask=editor)}
     holders = {slug for slug, p in edited.items() if any(lead.key == report.key for lead, _ in p.items)}
     assert holders == {"tournament-special"}
+
+
+def test_a_column_stays_a_column_when_the_editor_says_brief(app):
+    """23 Nov 2026: the editor sized the Away Days column "brief" seven times, and it printed in "In brief"."""
+    all_outlets = _papers(app)
+    news = _lead("transfer", 200, {"world"}, 10)
+    trip = _lead("travel_log", 65, {"world"}, 12)
+    plans = editions.plan_editions([news, trip], all_outlets, {})
+
+    def editor(messages):
+        world = _ids(messages)["world-soccer"]
+        return {"papers": [{"paper": "world-soccer", "stories": [{"id": world["transfer 10"], "size": "full"},
+                                                                  {"id": world["travel_log 12"], "size": "brief"}]}], "top": []}
+
+    world = {p.outlet.slug: p for p in editions.edited(plans, ask=editor)}["world-soccer"]
+    assert ("travel_log", "column") in [(lead.kind, size) for lead, size in world.items]

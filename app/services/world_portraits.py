@@ -39,6 +39,7 @@ _STADIUM_MAP = re.compile(r'<record from="([^"]+)" to="graphics/pictures/stadium
 ARCHIVE_FACES = GENERATED_DIR / "faces"
 OLD_PORTRAITS = GENERATED_DIR / "portraits"
 DRAW_THINGS_URL = os.environ.get("DRAW_THINGS_URL", "http://127.0.0.1:7860")
+DRAW_THINGS_GRPC_URL = os.environ.get("DRAW_THINGS_GRPC_URL", "https://127.0.0.1:7859")  # its gRPC API, TLS on
 # Each request names its model, so neither depends on the one chosen in the Draw Things app: a text-to-image model
 # for portraits, an editing model (it keeps the face of a reference picture) for action photos.
 PORTRAIT_MODEL = os.environ.get("DRAW_THINGS_MODEL", "z_image_turbo_1.0_i8x.ckpt")
@@ -155,6 +156,20 @@ def old_portraits(archive_db: Path = ARCHIVE_DIR / "fm_archive.sqlite3") -> dict
         if uid.isdigit() and path is not None and path.is_file():
             found[int(uid)] = path
     return found
+
+
+WIDE_FACES = ARCHIVE_FACES / "wide"  # the wide photograph a new portrait is drawn as, for the articles
+PORTRAIT_WIDTH, PORTRAIT_HEIGHT = 1344, 768  # 28 Nov 2026: "16:9 pictures fit better in articles" (Draw Things: 64 px steps)
+WIDE_WIDTH = 1280  # the wide photograph as kept
+
+
+def wide_picture_of(uid: int, current: Path | None) -> Path | None:
+    """His wide photograph, while it is the one his current picture was cut from (saved with it, not older)."""
+    wide = WIDE_FACES / f"{uid}.jpg"
+    try:
+        return wide if current is not None and wide.stat().st_mtime >= current.stat().st_mtime - 60 else None
+    except OSError:
+        return None
 
 
 def picture_of(uid: int, faces: dict[int, Path], old: dict[int, Path]) -> Path | None:
@@ -632,6 +647,15 @@ def save_portrait(uid: int, png: bytes, faces_dir: Path = FACES_DIR) -> Path:
     it (a transparent background, as face packs are) as the game's 250 px face."""
     from PIL import Image
 
+    image = Image.open(io.BytesIO(png))
+    wide = WIDE_FACES / f"{uid}.jpg"
+    if image.width >= 1.3 * image.height:  # drawn wide: kept whole for the articles, cut square round his face for the rest
+        WIDE_FACES.mkdir(parents=True, exist_ok=True)
+        image.convert("RGB").resize((WIDE_WIDTH, round(image.height * WIDE_WIDTH / image.width)), Image.LANCZOS).save(
+            wide, format="JPEG", quality=88, optimize=True)
+        png = own_picture(png)
+    elif wide.is_file():  # a square picture now (his own, an age-up): the old wide one is not him any more
+        wide.unlink()
     crop = framed(png)
     if crop:  # he stands small in the picture: crop it round him, so he fills the game's frame
         buffer = io.BytesIO()

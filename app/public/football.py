@@ -483,29 +483,94 @@ def major_tournaments(c: Connection) -> list[dict]:
     return sorted(found, key=lambda t: t["order"])
 
 
+HUB_RESULTS, HUB_NEXT = 4, 4
+SHORT_NAMES = {"European Football Championship": "Euro", "Africa Cup of Nations": "AFCON", "Nations League Finals": "Nations League"}  # the tabs fit a phone  # the box's left column: the last results when there were none yesterday, and the games after tomorrow
+
+
+def tournament_hubs(c: Connection) -> list[dict]:
+    """The front page's tournament box, one tab per major tournament in play, the biggest first (23 Nov 2026: with the Euro
+    and the Copa América on together, the box showed the Euro only)."""
+    return [hub for hub in (_hub(c, t) for t in major_tournaments(c)[:4]) if hub]  # the tab styles cover four
+
+
 def tournament_hub(c: Connection) -> dict | None:
-    """The front page's tournament box when a major international tournament is in play: where it stands, today's games,
-    yesterday's results, the next games, the best players so far (before the start, the players to watch) and the top scorers."""
+    """The biggest tournament's box (the tournament page's games of today)."""
     t = major_tournament(c)
-    if t is None:
-        return None
+    return _hub(c, t) if t else None
+
+
+def _hub(c: Connection, t: dict) -> dict | None:
+    """One tournament's box: where it stands, today's games, yesterday's results (else the last results before), tomorrow's and the
+    next games, each knockout game with whom its winner meets, the best players so far (before the start, the players to
+    watch) and the top scorers."""
     board = tournament(c, t["uid"])
     if board is None:
         return None
     today = t["today"]
     games = q._rows(c, "select * from fixtures where competition_uid = :c and date between :s and :e order by date, id",
-                    c=t["uid"], s=str(today - timedelta(days=1)), e=str(today + timedelta(days=2)))
+                    c=t["uid"], s=str(today - timedelta(days=1)), e=str(today + timedelta(days=1)))
     by_day: dict[str, list[dict]] = {}
-    for g in _games(c, games):
+    for g in games:
         by_day.setdefault(str(g["date"])[:10], []).append(g)
+    today_games, yesterday = by_day.get(str(today), []), by_day.get(str(today - timedelta(days=1)), [])
+    tomorrow = [] if today_games else by_day.get(str(today + timedelta(days=1)), [])
+    last = []
+    if not yesterday:  # the last results before today, so the column is never one game alone
+        day = q._one(c, "select max(date) d from fixtures where competition_uid = :c and home_goals is not null and date < :t",
+                     c=t["uid"], t=str(today - timedelta(days=1)))
+        if day and day["d"] and str(day["d"])[:10] >= str(t["first"]):
+            last = q._rows(c, "select * from fixtures where competition_uid = :c and date = :d order by id limit :n",
+                           c=t["uid"], d=str(day["d"])[:10], n=HUB_RESULTS)
+    after = today + timedelta(days=1 if tomorrow or today_games else 0)
+    following = q._rows(c, "select * from fixtures where competition_uid = :c and home_goals is null and date > :a and date <= :e "
+                           "order by date, id limit :n", c=t["uid"], a=str(after), e=str(t["last"]), n=HUB_NEXT)
+    notes = _winner_notes(c, t, [g for g in today_games + tomorrow + following if g["home_goals"] is None])
     start, end = str(t["first"]), str(t["last"])
-    return {**t, "board": board, "today_games": by_day.get(str(today), []), "yesterday": by_day.get(str(today - timedelta(days=1)), []),
-            "tomorrow": by_day.get(str(today + timedelta(days=1)), []), "best": best_players_at(c, t["uid"], start, end),
-            "scorers": board["scorers"][:5], "round": _round_now(board, today),
+
+    def shown(rows: list[dict]) -> list[dict]:
+        return [{**g, "note": g["note"] or notes.get(g["id"])} for g in _games(c, rows)]
+
+    return {**t, "short": SHORT_NAMES.get(t["name"], t["name"]), "board": board, "today_games": shown(today_games), "yesterday": shown(yesterday), "tomorrow": shown(tomorrow),
+            "last_results": shown(last), "next_games": shown(following),
+            "best": best_players_at(c, t["uid"], start, end), "scorers": board["scorers"][:5], "round": _round_now(board, today),
             "watch": players_to_watch(c, t["uid"], start, end) if t["phase"] == "about to start" else [],
             "opening": _games(c, q._rows(c, "select * from fixtures where competition_uid = :c and date = :d order by id",
                                          c=t["uid"], d=str(t["first"]))) if t["phase"] == "about to start" else []}
 
+
+class _Rows:
+    """What tournament_shape reads from the newsroom's _World, over the site's connection."""
+
+    def __init__(self, c: Connection):
+        self.c, self._teams = c, {}
+
+    def rows(self, sql: str, **params) -> list[dict]:
+        return q._rows(self.c, sql, **params)
+
+    def name(self, uid: int | None) -> str | None:
+        if uid not in self._teams:
+            self._teams.update(q.teams(self.c, {uid}))
+        return (self._teams.get(uid) or {}).get("name")
+
+
+def _winner_notes(c: Connection, t: dict, games: list[dict]) -> dict[int, str]:
+    """For each knockout game still to play: "Winner meets England in the final" (the bracket of the last editions), or
+    "Winner reaches the final" when the other side is not known; nothing for a group game or the final."""
+    from app.services import tournament_shape
+
+    rows, found = _Rows(c), {}
+    edition = {**t, "year": t["first"].year}
+    for g in games:
+        try:
+            facts = tournament_shape.path(rows, edition, g)
+        except Exception:  # noqa: BLE001 - a bracket the shape cannot read: no line, never a broken front page
+            continue
+        reach = facts.get("what_the_winner_reaches")
+        if not reach:
+            continue
+        whom = (facts.get("whom_the_winner_meets") or "").split(" (")[0]
+        found[g["id"]] = f"Winner meets {whom} in {reach}" if whom and not whom.startswith("the winner of the ") else f"Winner reaches {reach}"
+    return found
 
 BEST_PLAYERS = 8
 

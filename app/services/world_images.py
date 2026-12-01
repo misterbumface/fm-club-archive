@@ -48,10 +48,76 @@ def add_image(ref: str, kind: str, upload: FileStorage | None, caption: str | No
     return image
 
 
+SHOWS = "shows"  # the teams a photo shows (22 Nov 2026): kept apart from its subject, so it joins no team's pool
+
+
+def set_teams(image_id: int, names: str, uids: dict[str, int] | None = None) -> tuple[ArchiveImage | None, list[str]]:
+    """The teams in a photo, by name ("Colombia, Argentina"); the names the world does not know come back. An empty list
+    clears them. A first team before a youth team, a national team before a club of the same name."""
+    from sqlalchemy import text
+
+    from app.models import world as world_models
+
+    image = db.session.get(ArchiveImage, image_id)
+    if image is None:
+        return None, []
+    found, unknown = [], []
+    with db.engines[world_models.BIND].connect() as c:
+        for name in [n.strip() for n in names.replace(";", ",").split(",") if n.strip()]:
+            if uids and name in uids:  # the teams the photo's tagger chose among: no lookup by name
+                found.append((uids[name], name))
+                continue
+            row = c.execute(text("select fm_uid, name from teams where lower(name) = lower(:n) order by age_limit is not null, "
+                                 "club_uid is not null, fm_uid limit 1"), {"n": name}).first()
+            if row is None:
+                unknown.append(name)
+            elif all(uid != row[0] for uid, _ in found):
+                found.append((row[0], row[1]))
+    for link in [link for link in image.links if link.relation == SHOWS]:
+        image.links.remove(link)
+    db.session.flush()
+    image.links.extend(ArchiveImageLink(entity_type="club", entity_id=uid, relation=SHOWS, label=name) for uid, name in found)
+    db.session.commit()
+    return image, unknown
+
+
+def teams_shown(image: ArchiveImage) -> set[int]:
+    return {link.entity_id for link in image.links if link.relation == SHOWS}
+
+
+def fits(image: ArchiveImage, clubs: set[int], sides: set[int] | None = None) -> bool:
+    """Whether a photo may illustrate a story: a match story's only when the photo shows no team but the match's two sides
+    (a Colombia v Argentina photo is not Argentina v Mexico, 22 Nov 2026); another story's when it shows one of the story's
+    teams, or the story names none; a photo that shows no team, always."""
+    shown = teams_shown(image)
+    if not shown:
+        return True
+    if sides:
+        return shown <= sides
+    return not clubs or bool(shown & clubs)
+
+
+def story_teams(refs: list[str]) -> tuple[set[int], set[int]]:
+    """A story's teams (its club references) and its match's two sides (none when it is not about one match)."""
+    clubs = {int(ref.split(":")[1]) for ref in refs if ref.startswith("club:") and ref.split(":")[1].isdigit()}
+    matches = [ref.split(":") for ref in refs if ref.startswith("match:")]
+    sides = {int(uid) for uid in matches[0][2:4] if uid.isdigit()} if len(matches) == 1 else set()
+    return clubs, sides
+
+
 def hide_image(image_id: int) -> ArchiveImage | None:
     image = db.session.get(ArchiveImage, image_id)
     if image is not None:
         image.is_active = False
+        db.session.commit()
+    return image
+
+
+def unhide_image(image_id: int) -> ArchiveImage | None:
+    """Put a hidden picture back on the pages."""
+    image = db.session.get(ArchiveImage, image_id)
+    if image is not None:
+        image.is_active = True
         db.session.commit()
     return image
 
@@ -85,8 +151,9 @@ def pictures(ref: str, kinds: tuple[str, ...] | None = None) -> list[ArchiveImag
     return images_of(ref, kinds)
 
 
-def uploaded_trophy_url(competition_uid: int) -> str | None:
-    found = images_of(f"competition:{competition_uid}", ("trophy",))
+def uploaded_trophy_url(competition_uid: int, fit=None) -> str | None:
+    """The curator's trophy picture; with ``fit``, the first one it accepts (a "trophy" upload is often a team's photo)."""
+    found = [image for image in images_of(f"competition:{competition_uid}", ("trophy",)) if fit is None or fit(image)]
     return found[0].url if found else None
 
 

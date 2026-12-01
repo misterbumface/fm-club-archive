@@ -37,6 +37,8 @@ PROMPT = (
     "player's numbers in a game (goals, assists, passes, tackles...), an age, a player's games or goals for a club, past "
     "meetings between two clubs, or any other fact with a number, a date or a count (a title count, 'first since 2058'). "
     "Leave out colour and opinion, which no archive records: how a goal was scored, a mood, a quote, a description. "
+    "When the notebook has the_columnist, the article is his column: 'I', 'me' and 'my' are that man, so write his name "
+    "in the claim's player field (23 Nov 2026: the pundits). "
     'Answer with JSON: {"claims": [{"sentence": "...", "kind": "...", ...}]}. "sentence" is the sentence that makes the '
     "claim, copied exactly, character for character. The kinds and their fields (teams and players by the names the article "
     "uses; numbers as numbers). Give only the fields the sentence itself states: a venue only when it says home, away, "
@@ -119,8 +121,9 @@ class Checker:
             return "unknown", ""
         games = self.w.rows("select * from fixtures where ((home_uid = :t and away_uid = :o) or (home_uid = :o and away_uid = :t)) "
                             "and home_goals is not null and date <= :d order by date", t=team, o=other, d=str(self.until))
+        start = self._season_start(team, other)
         if claim.get("this_season"):
-            games = [f for f in games if str(f["date"]) >= f"{self.w.season}-07-01"]
+            games = [f for f in games if str(f["date"]) >= start]
         when = str(claim.get("day") or claim.get("month") or "")
         if when:
             games = [f for f in games if str(f["date"]).startswith(when)]
@@ -134,11 +137,17 @@ class Checker:
             return "right", ""
         season = self.w.rows("select * from fixtures where ((home_uid = :t and away_uid = :o) or (home_uid = :o and away_uid = :t)) "
                              "and home_goals is not null and date >= :s and date <= :d order by date",
-                             t=team, o=other, s=f"{self.w.season}-07-01", d=str(self.until))
+                             t=team, o=other, s=start, d=str(self.until))
         shown = games or season
         told = "; ".join(self._line(f) for f in shown) or "none"
         return "wrong", (f"the games between {self.w.name(team)} and {self.w.name(other)}"
                          f"{' in that period' if games else ' this season'}: {told}")
+
+    def _season_start(self, team: int, other: int) -> str:
+        """The first day of "this season": 1 July for clubs; for national teams, a year back (23 Nov 2026: Spain's Euro
+        group games of June were "none this season" in a story of 6 July, and four true results stopped the story)."""
+        national = all((self.w.team(x) or {}).get("club_uid") is None and (self.w.team(x) or {}).get("nation_uid") for x in (team, other))
+        return str(self.until - timedelta(days=365)) if national else f"{self.w.season}-07-01"
 
     def _record(self, claim):
         team = self._team(claim.get("team"))
@@ -621,7 +630,11 @@ class Checker:
 
     def _game_fits(self, f: dict, team: int, claim: dict) -> bool:
         outcome = str(claim.get("outcome") or "").lower()
-        if outcome and {"draw": "drawn", "drew": "drawn", "win": "won", "loss": "lost", "defeat": "lost"}.get(outcome, outcome) != self._outcome(f, team):
+        outcome = {"draw": "drawn", "drew": "drawn", "win": "won", "loss": "lost", "defeat": "lost"}.get(outcome, outcome)
+        mine, theirs = self._goals(f, team)
+        # a game level after extra time and won on penalties is a draw on the pitch too (23 Nov 2026: "one goal each after
+        # two hours" was cut as wrong from Uruguay 1-1 Brazil, 3-1 on penalties)
+        if outcome and outcome != self._outcome(f, team) and not (outcome == "drawn" and mine == theirs):
             return False
         venue = str(claim.get("venue") or "").lower()
         if venue in ("home", "away") and (f["home_uid"] == team) != (venue == "home"):

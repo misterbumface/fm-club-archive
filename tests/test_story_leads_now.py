@@ -184,6 +184,9 @@ def test_the_drama_of_a_game_raises_its_preview(small_world, monkeypatch):
         c.execute(world.WorldFixture.__table__.insert(), [_fixture("2063-09-10", CHELSEA, SPURS, None, FA_CUP, 3099)])  # the FA Cup final: one tie in its stage
         comps = world.WorldCompetition.__table__
         c.execute(comps.update().where(comps.c.fm_uid == FA_CUP).values(scope="cup", nation_uid=765, level=1, reputation=150))
+        # a September final fits no past FA Cup final's calendar: judged as a new cup, by its April semi-finals
+        editions = world.WorldEdition.__table__
+        c.execute(editions.delete().where(editions.c.competition_uid == FA_CUP))
     found = _found(small_world)
     previews = {lead.facts["home"] + " v " + lead.facts["away"]: lead for lead in found["preview"]}
     big = previews["Liverpool v Arsenal"]
@@ -526,7 +529,8 @@ def test_the_travel_column_and_the_interviews(small_world):
     assert "a header" in trip.facts["the_game"]["how_the_goals_went_in"][0]  # 8 Feb 2064: a header told as "lashes it into the top corner"
     assert trip.facts.get("journey_from_the_last_stop") is None and "2063" in trip.facts["the_world_it_is"] and trip.slug == str(played)
     home = trip.facts["the_home_club"]  # who the club is (27 Oct 2026: the column reached Sutton and said nothing of Sutton)
-    assert home["club"] == "Chelsea" and home["league_seasons"] and ("Old Legend: 420 games over 12 seasons" in home["most_appearances"])
+    assert home["club"] == "Chelsea" and home["league_seasons"] and "most_appearances" not in home  # trip 1: the past is a line at most
+    assert trip.facts["the_clubs_past"].startswith("this time the club's past is background")  # 23 Nov 2026: the history recital was a formula
     assert trip.facts["the_visitors"]["club"] == "Arsenal" and "most_appearances" not in trip.facts["the_visitors"]
     assert round(features.distance_km((51.4817, -0.191), (46.5547, 15.6459))) == 1275 and features.bearing_words((51.48, -0.19), (46.55, 15.65)) == "east"
     told = trip.facts["this_trip"]  # 9 Nov 2026: a deal of angles, shapes and mishaps had become a formula ("can't get in, locked gate")
@@ -762,6 +766,9 @@ def test_the_squad_lines_put_the_youth_team_players_apart(small_world):
             {"person_uid": 305, "team_uid": 6301, "played_on": date(2063, 8, 30), "status": "played", "minutes": 90, "as_of": AS_OF},
             {"person_uid": SCORER, "team_uid": 6301, "played_on": date(2063, 7, 30), "status": "unused", "minutes": 0, "as_of": AS_OF}])
         assert q.youth_only(c, CHELSEA, 2063, [305, SCORER]) == {305}
+        c.execute(world.WorldPlayerGame.__table__.insert(), [  # Ramadan: one U21 game, and the first team's games (22 Nov 2026)
+            {"person_uid": 305, "team_uid": CHELSEA, "played_on": date(2063, 9, 6), "status": "played", "minutes": 60, "as_of": AS_OF}])
+        assert q.youth_only(c, CHELSEA, 2063, [305, SCORER]) == set()
 
 
 def test_a_european_preview_has_the_league_phase_table_and_each_sides_european_past(small_world):
@@ -1055,3 +1062,93 @@ def test_the_knockout_rounds_get_the_road_to_the_final(small_world):
     assert road.facts["the_knockout_rounds"][0] == "Semi-finals: 2063-08-28: England 2-1 Spain, England through; 2063-08-29: Brazil 1-1 Japan, Brazil through on penalties (4-2)"
     assert road.facts["the_knockout_rounds"][1] == "Final: 2063-09-08: England v Brazil" and "about_the_draw" not in road.facts
     assert set(road.facts["out_in_the_knockout_rounds"]) == {"Spain", "Japan"} and any(b.startswith("tournament:") for b in road.beats)
+
+
+
+def test_a_retirement_lead_says_what_his_last_season_was(small_world):
+    """23 Nov 2026: "no games since 2063/64" was read as no games in 2063/64 ("a farewell that never came")."""
+    from app.services import story_leads
+
+    stats = {"substitute_appearances": 0, "assists": 0, "player_of_match": 0, "goals_conceded": 0, "clean_sheets": 0, "yellow_cards": 0,
+             "red_cards": 0, "minutes": 0, "as_of": AS_OF, "seq": 0, "kind": 1, "league_uid": LEAGUE, "goals": 2, "starts": 25, "rated_appearances": 0, "rating_total": 0}
+    with small_world.begin() as c:
+        c.execute(world.WorldPerson.__table__.insert(), [{"fm_uid": 501, "name": "Old Pro", "as_of": AS_OF, "team_uid": None},
+                                                         {"fm_uid": 502, "name": "Still Playing", "as_of": AS_OF, "team_uid": CHELSEA}])
+        c.execute(world.WorldPlayerSeason.__table__.insert(), [
+            *[{**stats, "person_uid": 501, "team_uid": LIVERPOOL, "season_start": y} for y in range(2051, 2063)],
+            {**stats, "person_uid": 501, "team_uid": CHELSEA, "season_start": 2063, "starts": 21, "substitute_appearances": 5, "goals": 4},
+            {**stats, "person_uid": 502, "team_uid": CHELSEA, "season_start": 2064, "starts": 1}])
+    with small_world.connect() as c:
+        leads = story_leads._careers_ended(_World(c, date(2064, 7, 1), date(2064, 7, 8), (CHELSEA,)))
+    assert [lead.headline for lead in leads] == ["Old Pro retires after 2063/64: 13 seasons, 326 games, 28 goals, 0 trophies"]
+    assert leads[0].facts["his_last_season_2063/64"] == "26 games (21 starts, 5 from the bench), 4 goals for Chelsea"
+    assert leads[0].facts["how_it_ended"].startswith("he played on to the end of 2063/64")
+
+
+def test_a_rewritten_retirement_gets_the_new_facts(app, small_world):
+    """23 Nov 2026: a retirement story written again from its stored lead would have said "no games since" again."""
+    from app.services import editions
+    from app.services.story_leads import Lead
+
+    test_a_retirement_lead_says_what_his_last_season_was(small_world)
+    old = Lead("career_end", "Old Pro: no games since 2063/64 after 13 seasons", date(2064, 7, 8), 1.0, {"player": "Old Pro"},
+               ["person:501", "club:1139"], {"world"})
+    with app.app_context(), small_world.connect() as c:
+        editions._refind(c, old, date(2064, 7, 8))
+    assert old.headline.startswith("Old Pro retires after 2063/64") and "his_last_season_2063/64" in old.facts
+
+
+def test_in_the_summer_the_season_just_ended_is_named(small_world):
+    """23 Nov 2026: in July "this season" was the new one nobody had played (Laing "made no league starts"); the user: "a year
+    straddles two seasons". The facts name the season."""
+    with small_world.connect() as c:
+        w = _World(c, date(2064, 7, 1), date(2064, 7, 8), (CHELSEA,))
+        assert w.season == 2064 and w.played_season() == 2063 and w.played_season(CHELSEA) == 2063
+        assert w.season_name(2063) == "2063/64 (the season just ended; the new one has not started)" and w.season_name(2064) == "2064/65"
+
+
+
+def test_the_travel_writer_goes_only_as_far_as_the_days_allow():
+    """23 Nov 2026: Samoa to Ireland in five days, London to Uruguay in eight."""
+    from app.services import features
+
+    assert features.reach_km(5, 10) == features.NEAR_KM and features.reach_km(12, 0) == features.LONG_KM
+    assert features.reach_km(25, 2) == features.LONG_KM and features.reach_km(25, features.FAR_EVERY) == float("inf")
+    stops = [{"latitude": 51.5, "longitude": -0.1}, {"latitude": -34.9, "longitude": -56.2}, {"latitude": -30.0, "longitude": -51.2}]
+    assert features._far_trips_since(stops) == 1 and features._far_trips_since(stops[:1]) >= features.FAR_EVERY
+
+
+def test_a_follow_up_of_a_player_now_past_nineteen_has_a_level():
+    """23 Nov 2026: the news cycle failed with "KeyError: 20" on a follow-up of a player scouted at 18."""
+    from app.services.story_leads import level_words
+
+    assert level_words(20, 160) == "far ahead" and level_words(24, 120) == "behind, all promise" and level_words(14, 70) == "on track"
+
+
+def test_only_the_last_rounds_are_a_semi_final_or_the_final():
+    """24 Nov 2026: Marseille v Vitesse, a Champions League qualifying round in August with only two of its ties drawn,
+    was previewed as "a semi-final". A cup with a past final keeps its calendar; a new one is judged by its bracket (a
+    semi-final follows a round of four ties that all its teams played in)."""
+    from types import SimpleNamespace
+
+    def world_of(games, last_final=None):
+        rows = [{"stage": s, "date": d, "home_uid": h, "away_uid": a} for s, d, h, a in games]
+        return SimpleNamespace(rows=lambda sql, **kw: [{"d": last_final}] if "competition_editions" in sql else rows)
+
+    def named(w, stage, day, ties):
+        return now._last_rounds(w, {"competition_uid": 1, "stage": stage}, date.fromisoformat(day), ties)
+
+    champions = world_of([], last_final="2064-05-31")
+    assert not named(champions, 11, "2064-08-06", 2)  # Marseille v Vitesse
+    assert not named(champions, 12, "2064-06-24", 2) and not named(champions, 13, "2064-06-27", 1)  # the preliminary round
+    assert named(champions, 14, "2065-04-28", 2) and named(champions, 15, "2065-05-05", 2) and named(champions, 16, "2065-05-30", 1)
+    assert named(world_of([], last_final="2063-08-15"), 30, "2064-08-14", 1)  # a super cup
+
+    qualifying = [(10, "2064-07-22", 1, 2), (10, "2064-07-22", 3, 4), (11, "2064-08-06", 5, 6), (11, "2064-08-06", 7, 8)]
+    assert not named(world_of(qualifying), 11, "2064-08-06", 2)  # a new competition: they played no round before
+    quarters = [(20, "2064-04-08", 1, 2), (20, "2064-04-08", 3, 4), (20, "2064-04-08", 5, 6), (20, "2064-04-08", 7, 8),
+                (21, "2064-04-15", 2, 1), (21, "2064-04-15", 4, 3), (21, "2064-04-15", 6, 5), (21, "2064-04-15", 8, 7)]
+    semis = [(22, "2064-04-29", 1, 3), (22, "2064-04-29", 5, 7), (23, "2064-05-06", 3, 1), (23, "2064-05-06", 7, 5)]
+    games = world_of(quarters + semis + [(24, "2064-05-30", 1, 5)])
+    assert named(games, 22, "2064-04-29", 2) and named(games, 23, "2064-05-06", 2) and named(games, 24, "2064-05-30", 1)
+    assert named(world_of([(30, "2064-08-10", 1, 2)]), 30, "2064-08-10", 1)  # a new super cup

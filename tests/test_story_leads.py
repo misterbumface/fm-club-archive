@@ -182,7 +182,7 @@ def test_a_new_signing_is_no_scouting_report_and_a_seasons_figures_name_their_cl
         leads = [lead for lead in find_leads(c, date(2063, 3, 24), AS_OF) if lead.kind == "scouting"]
     assert [lead.facts["player"] for lead in leads] == ["Mark Webber"]  # signed eleven days ago: a transfer story
     assert leads[0].facts["team"] == "Chelsea"
-    assert leads[0].facts["this_season"]["by_club"] == [{"club": "Arsenal", "games": 30, "goals": 3}]  # not Chelsea's figures
+    assert leads[0].facts["his_season"]["by_club"] == [{"club": "Arsenal", "games": 30, "goals": 3}]  # not Chelsea's figures
 
 
 def test_a_signing_of_this_year_is_scouted_as_a_signing_with_his_old_clubs_career(small_world):
@@ -222,8 +222,8 @@ def test_a_scouting_report_lists_the_games_he_was_in_and_those_he_sat_out(small_
             {"person_uid": 77, "team_uid": 6301, "played_on": date(2063, 9, 20), "opponent_uid": 6302, "status": "unused", "minutes": None, "goals": None, "assists": None, "rating": None, "as_of": AS_OF}])
     with small_world.connect() as c:
         (report,) = [lead for lead in find_leads(c, date(2063, 9, 10), date(2063, 9, 24)) if lead.kind == "scouting"]
-    assert report.facts["this_season"]["season"] == "2063/64"
-    assert report.facts["his_games_this_season"] == ["2063-09-16, Chelsea U21 v Spurs U21: 4 minutes, 0 goals, 0 assists",
+    assert report.facts["his_season"]["season"].startswith("2063/64")
+    assert report.facts["his_games"] == ["2063-09-16, Chelsea U21 v Spurs U21: 4 minutes, 0 goals, 0 assists",
                                                      "2063-09-02, Chelsea U21 v Spurs U21: 10 minutes, 0 goals, 1 assists, rating 7.3"]
     assert report.facts["games_he_sat_out_as_an_unused_substitute"] == 2
     assert report.facts["his_teams_newest_game"] == "2063-09-20, Chelsea U21 v Spurs U21: he was unused"
@@ -256,3 +256,23 @@ def test_a_refused_key_is_named_and_never_quoted():
     assert "was refused" in str(api_error(Answer(401, {"error": {"code": "invalid_api_key"}})))
     assert "no credit" in str(api_error(Answer(429, {"error": {"code": "insufficient_quota"}})))
     assert str(api_error(Answer(500, "not json"))) == "The AI model answered with an error (500)."
+
+
+def test_an_upset_in_a_second_leg_carries_its_tie():
+    """25 Nov 2026: Hibernian 3-1 Hamburger SV, a second leg after Hamburg's 5-1, was told as one game ("a five-goal cushion
+    gone", "a fight on their hands" in a tie Hamburg had won 6-4)."""
+    from types import SimpleNamespace
+
+    from app.services.story_leads import two_legs
+
+    def game(i, day, home, away, hg, ag):
+        return {"id": i, "date": day, "competition_uid": 9, "home_uid": home, "away_uid": away, "home_goals": hg, "away_goals": ag,
+                "home_goals_after_extra_time": None, "away_goals_after_extra_time": None, "home_penalties": None, "away_penalties": None}
+
+    first, second = game(1, "2064-08-07", 947, 1575, 5, 1), game(2, "2064-08-14", 1575, 947, 3, 1)
+    names = {947: "Hamburger SV", 1575: "Hibernian"}
+    w = SimpleNamespace(name=names.get, rows=lambda sql, i, **kw: [g for g in (first, second) if g["id"] != i])
+    assert two_legs(w, second) == {"leg": "the second of two legs", "first_leg": "Hamburger SV 5-1 Hibernian on 2064-08-07",
+                                   "aggregate": "Hamburger SV 6-4 Hibernian", "through": "Hamburger SV go through; the tie is over"}
+    assert two_legs(w, first) == {"leg": "the first of two legs", "second_leg": "at Hibernian on 2064-08-14"}
+    assert two_legs(SimpleNamespace(name=names.get, rows=lambda sql, **kw: []), second) is None  # one game

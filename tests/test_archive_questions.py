@@ -45,7 +45,7 @@ def test_the_archive_answers_with_its_own_rules(small_world):
         record = json.loads(archive.answer("head_to_head", {"club": "Chelsea", "other_club": "Liverpool"}))["meetings"][0]
         assert record.startswith("Chelsea in these")
         player = json.loads(archive.answer("player", {"name": "Sam Scorer"}))
-        assert player["club"] == "Chelsea" and player["this_season"][0]["goals"] == 4
+        assert player["club"] == "Chelsea" and player["his_season"][0]["goals"] == 4
         assert player["in_his_team"] is None  # no team sheets in this world: nothing said
         assert "too few" in json.loads(archive.answer("regulars", {"club": "Chelsea"}))["regulars"]
         rows = json.loads(archive.answer("sql", {"query": f"select count(*) from fixtures where competition_uid = {LEAGUE}"}))

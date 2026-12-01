@@ -149,6 +149,7 @@ class _SaveReader:
         save_id = self._write_save(connection, file_name)
         self._write_people(connection, save_id)
         self._write_club_relations(connection)
+        self._write_club_objectives(connection)
         self._write_club_finances(connection)
         self._write_manager_history(connection)
         self._write_injuries(connection)
@@ -242,6 +243,43 @@ class _SaveReader:
                              "current": int(now), "as_of": self.game_date})
         connection.execute(delete(world.WorldInjury.__table__))
         self._put(connection, world.WorldInjury, rows, ["person_uid", "seq"])
+
+    def _write_club_objectives(self, connection: Connection) -> None:
+        """Every club's board and supporter objectives, when this save is the newest (they are the clubs' now). The types
+        the archive cannot name yet are left out."""
+        newest = connection.execute(select(func.max(world.WorldSave.game_date))).scalar_one()
+        found = self.parts.get("club_objectives")
+        if not found or (newest is not None and newest > self.game_date):
+            return
+        names = {uid: name for uid, name in connection.execute(select(world.WorldClub.fm_uid, world.WorldClub.name))}
+        rows = []
+        for index, objectives in found.items():
+            club = self.club_uid.get(index)
+            if club is None:
+                continue
+            for seq, o in enumerate(objectives):
+                if o.due is not None:  # a dated target: a season objective or the 5-year plan, with its competition
+                    competition = self.competition_keys.get(o.competition_key) if o.competition_key is not None else None
+                    named = self.competition_names.get(competition)
+                    words = fm_save.target_text(o.kind, named.name if named else None, o.number)
+                    if words is None:
+                        self.counts["club_objectives skipped"] += 1
+                        continue
+                    rows.append({"club_uid": club, "seq": seq, "side": o.side, "kind": o.kind, "importance": o.importance,
+                                 "text": words, "subject_club_uid": None, "number": o.number, "set_on": o.set_on, "due": o.due,
+                                 "competition_uid": competition, "as_of": self.game_date})
+                    continue
+                template = fm_save.OBJECTIVE_TEXTS.get(o.kind)
+                subject = self.club_uid.get(o.club) if o.club is not None else None
+                if template is None or ("{club}" in template and subject not in names) or ("{n}" in template and o.number is None):
+                    self.counts["club_objectives skipped"] += 1
+                    continue
+                rows.append({"club_uid": club, "seq": seq, "side": o.side, "kind": o.kind, "importance": o.importance,
+                             "text": template.format(club=names.get(subject, ""), n=o.number), "subject_club_uid": subject,
+                             "number": o.number, "set_on": o.set_on, "due": None, "competition_uid": None, "as_of": self.game_date})
+        connection.execute(delete(world.WorldClubObjective.__table__))
+        self._put(connection, world.WorldClubObjective, rows, ["club_uid", "seq"])
+        self.counts["club_objectives"] = len(rows)
 
     def _write_club_finances(self, connection: Connection) -> None:
         """Each club's bank balance and budgets for this save's date (the archive keeps them all), and, when this
@@ -445,6 +483,7 @@ class _SaveReader:
                 "as_of": self.game_date,
             }
         snapshots = []
+        person_caps = self.parts.get("person_caps") or {}
         for player in self.parts["players"]:
             if player.uid not in people:
                 look = looks.get(player.uid, no_look)
@@ -473,6 +512,10 @@ class _SaveReader:
                     "left_foot": player.left_foot,
                     "right_foot": player.right_foot,
                     "preferred_moves": list(player.preferred_moves) if player.preferred_moves is not None else None,
+                    # Jill's person-record rule first (24 Nov 2026: never an impossible value on the 28 Jul 2064 save, where
+                    # read_caps gave 586, such as 0 U21 caps and 30 U21 goals), the mark before the birth date when it finds none
+                    **dict(zip(("caps", "international_goals", "u21_caps", "u21_goals"),
+                               person_caps.get(player.uid) or player.caps or (None,) * 4)),
                 }
             )
         histories = self.parts["team_histories"]
@@ -1015,6 +1058,12 @@ class _SaveReader:
                 seq[key] += 1
         self._put(connection, world.WorldPlayerSeason, rows, ["person_uid", "team_uid", "season_start", "kind", "seq"], guarded=True)
         self.stats, self.stat_groups = stats, groups
+        # the people with no player record: the retirement records first, then the person records (Astra/Jill, 24 Nov 2026)
+        players = {player.uid for player in self.parts.get("players") or []}
+        found = {**(self.parts.get("person_caps") or {}), **(self.parts.get("retired_caps") or {})}
+        retired = [{"person_uid": uid, "as_of": self.game_date, **dict(zip(("caps", "international_goals", "u21_caps", "u21_goals"), caps))}
+                   for uid, caps in found.items() if uid not in players and any(caps)]
+        self._put(connection, world.WorldRetiredCaps, retired, ["person_uid"], guarded=True)
 
     def _write_awards(self, connection: Connection) -> None:
         self.progress("Writing awards and best elevens")

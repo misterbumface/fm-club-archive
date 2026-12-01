@@ -23,7 +23,7 @@ from app.models import world as world_models
 from app.models.outlet import Outlet
 from app.services import moods, story_notebooks, world_queries as q
 from app.services.ai_settings import get_checker_model, get_papers_model, get_top_model, resolve_ai_api_key, text_checks_on
-from app.services import archive_questions, fact_check, story_leads_title
+from app.services import archive_questions, fact_check, features, memories, pundits, story_leads_title
 from app.services.story_leads import Lead
 from app.services.story_writer import ARTICLE_RULES, StoryError, hard_faults, request_json, request_with_questions, text_faults
 
@@ -68,13 +68,36 @@ KIND_NOTES = {
     "legend_profile": "This is a retrospective of a great career, not news. When still_playing is false, he stopped playing "
                       "long ago (stopped_playing_after, years_since_his_last_season): write it as history, looking back, and "
                       "never as a retirement, a farewell or a last game happening now.",
-    "career_end": "This is news: his playing career has just ended, after the season named in the facts.",
+    "inquest": "This is the inquest, the post-mortem the English papers run when a side that should have done well did not: "
+               "sharp, skewering, unsparing, in the paper's voice. It asks who is to blame and answers: the manager's choices, "
+               "the big names who did not deliver (the_big_names_and_how_they_played, the_poorest_regulars), the costly "
+               "signings, the worst defeats, the exit. The manager is in the dock as English papers put him there: his "
+               "substitutions and what followed them, the men he left on the bench or dropped, his shape, the in-form players "
+               "he never called up (the_managers_choices_in_the_exit_game, in_form_players_he_did_not_call_up); say plainly "
+               "which choices the critics will not forgive. Opinions, verdicts, scorn and invented colour are free (a fan's "
+               "fury, a pundit's sneer, the mood on the flight home), as long as nothing contradicts the facts; quotes "
+               "only in character. The squad's promise is told as a pundit would, from what_their_squad_promised, never "
+               "with a rating, a rank or a number. Not a match report: the case against them, built point by point.",
+    "pundit_column": "An opinion column by the columnist named in the facts, in the first person and in his voice (his persona and "
+                     "style). He played the game: he judges the story in the facts as a former player, with opinions, not a "
+                     "match report. Hard facts only from the notebook. He may tell at most ONE memory, only from "
+                     "a_memory_he_may_tell, briefly, as a man remembering; never retell anything in "
+                     "already_told_in_his_earlier_columns, and never take the angle of his_last_columns again. He mentions "
+                     "people he knows only as people_he_knows_in_this_story gives them (played together at X; his manager at Y) "
+                     "and his feelings only as how_he_feels_about_them gives them; invent no shared moments, no phone calls, "
+                     "no private words.",
+    "pundit_joins": "News: the paper announces a new columnist, a retired player. Tell his career from the facts and what he will "
+                    "write about; quotes from him are fine if they fit his character.",
+    "pundit_leaves": "News: the paper's columnist leaves for a job in the game (the facts name it). Brief and warm.",
+    "career_end": "This is news: his playing career has just ended, after the season named in the facts. He played in that last "
+                  "season unless the facts say he played no games: never invent that he did not figure or sat it out. The save does not "
+                  "record his last game or a send-off: do not invent one, and do not make a story of its absence either.",
     "where_now": "This is a 'where are they now' feature: a great player of the past and the job he does today. Look back "
                  "on the playing days and bring the reader to the present.",
     "appointment": "This is news: a former player has just been appointed to a staff job.",
     "scouting": "This is a scouting report: your scouts have watched him closely. Describe what they saw and his standout "
                 "traits in a scout's language, with concrete moments rather than labels: the moments come only from the games in "
-                "his_games_this_season, with his minutes, goals and assists as given there; a game not listed, or one he sat "
+                "his_games (of his_games_season), with his minutes, goals and assists as given there; a game not listed, or one he sat "
                 "out, holds no moment of his, and a team's result is never his performance. With no games listed, write of "
                 "his qualities, not of games. Nobody knows how good a player will "
                 "become: you may guess, as scouts and journalists do, but never state his future as a fact, and never give "
@@ -181,6 +204,20 @@ KIND_NOTES = {
                  "the stage the facts give: a concern he keeps to himself is not public; told to his team-mates is dressing-room "
                  "talk; team-mates who think he is treated unfairly have taken his side. Do not invent an agent, a transfer "
                  "request, a quarrel with the manager or what anyone said in public.",
+    "tournament_shock": "This is about a surprise at a major tournament: a side among the favourites knocked out by a much "
+                        "weaker one, or an outsider into the last four. How strong each side is is a judgement of the squads "
+                        "on paper, not from the federation or the bookmakers: say 'on paper' or 'the stronger squad', never "
+                        "a rating or a rank, and never that the federation demanded or expected anything.",
+    "fans_objective": "This is about a defeat by the rival the club's supporters most want beaten: the save lists it among their "
+                      "objectives for the club, with how much it matters to them. Do not invent what the supporters or the "
+                      "manager said, a protest, a banner or a chant.",
+    "objectives_verdict": "This is the verdict on a club's season against what its board and supporters asked of it (the save's "
+                          "Club Vision): the objectives met and failed, each with the fact that settles it. Do not invent the "
+                          "board's reaction, a meeting, a vote of confidence or a sacking.",
+    "transfer_request": "This is about a transfer request: the player has asked his club to let him leave, because he wants a "
+                        "new challenge. Give the date, his season, his other grievances and the club's position as the facts "
+                        "give them. The club's answer is not known: do not say it accepted, refused or listed him, and do not "
+                        "invent a fee, a suitor or an agent.",
     "dressing_room": "This is about a dressing room taking sides: the team-mates who think a player has been treated unfairly, "
                      "whether they come from his own circle or other circles, and his own grievance. It is dressing-room talk, "
                      "not a public row: do not invent statements, a revolt, a transfer request or the manager's answer.",
@@ -231,7 +268,14 @@ KIND_NOTES = {
                   "the_last_columns are the column's last pieces, with how_it_ran as the first sentence of each paragraph: this piece must be unlike them in its way "
                   "in, its course, its kind of day, its headline's wording and its stock figures. "
                   "Particular things only: no 'passionate fans', no 'hidden gem', no 'football is life "
-                  "here', no list of generic charms. Mention an earlier stop when it fits. It is the notebook's year, decades on from "
+                  "here', no list of generic charms. Mention an earlier stop when it fits. "
+                  "journey_from_the_last_stop gives the distance and the days: the road he took must fit them (a long journey is a flight). "
+                  "the_clubs_past says how much of the club's history this piece may tell: never a season-by-season recital of rises "
+                  "and falls, and no list of record holders. his_memories_of_the_road are his own earlier trips: he may recall one, "
+                  "briefly and only where it truly fits, as a man remembers; never retell a whole trip. "
+                  "On the pitch you may invent moments (a chance, a save, a shot against the post, the tension of a shoot-out) as "
+                  "long as nothing contradicts the_game: the score at every minute follows its goals and their minutes, and no goal, "
+                  "scorer, minute, result or player's age differs from it. It is the notebook's year, decades on from "
                   "our day: no event, person or price of the 2020s; history older than that is fair. The match facts and the club's "
                   "archive years are the notebook's and nothing more.",
     "interview": "This is a question-and-answer interview with the person named, on the hook given. Six to ten questions in the "
@@ -293,6 +337,10 @@ KIND_NOTES = {
     "contract_running_down": "A regular's deal at the followed club runs out within a year: his wage, the end date, his age, his "
                              "season and his mood (from the game). Say what the club risks and what it might do, without inventing "
                              "talks, offers or the player's words.",
+    "giant_killing": "A smaller side beat a bigger one. When the story's facts give the_tie, the game is one leg of a two-legged "
+                     "tie: give the first leg, the aggregate and who goes through exactly as the_tie says, and count a lead or a "
+                     "margin only from those scores. A side that goes through has not lost the tie, and a tie that is over has "
+                     "no fight left in it.",
     "manager_out": "A high-profile club's manager has gone: how (sacked, resigned, retired, as given), his spell's record and "
                    "honours, where the club stands, and the successor when one is named. Do not invent the board's words, a "
                    "pay-off or candidates.",
@@ -614,13 +662,11 @@ def _person(connection: Connection, uid: int, published: date) -> dict | None:
     career = q._one(connection, "select count(distinct case when kind = 1 then team_uid end) clubs, "
                                 "sum(case when kind in (1, 2, 3) then starts + substitute_appearances else 0 end) games, "
                                 "sum(case when kind in (1, 2, 3) then goals else 0 end) goals, "
-                                "sum(case when kind = 4 then starts + substitute_appearances else 0 end) caps, "
-                                "sum(case when kind = 4 then goals else 0 end) international_goals, "
                                 "min(season_start) first, max(season_start) last from player_seasons where person_uid = :u", u=uid)
     if career and career["games"]:
         row["career"] = {"from": q.season_label(career["first"]), "to": q.season_label(career["last"]),
                                      "club_games": career["games"], "club_goals": career["goals"], "clubs": career["clubs"],
-                                     "national_team_games": career["caps"], "national_team_goals": career["international_goals"]}
+                                     **_caps_words(connection, uid)}
         # each club with its seasons, games and goals, so a writer cannot take a career at one club for one at another
         # (a signing from Bielefeld written up as "his fourth season in Chelsea's academy")
         spells = q._rows(connection, "select coalesce(t.club_uid, ps.team_uid) club, min(ps.season_start) first, max(ps.season_start) last, "
@@ -830,6 +876,10 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
         notebook = article_notebook(connection, lead, published)
     if earlier:
         notebook["earlier_coverage"] = earlier
+    own = pundits.columnist_ref(lead)  # a pundit's own memories come only as a_memory_he_may_tell (never the same story twice)
+    remembered = memories.for_notebook([r for r in lead.refs if r != own], lead.date)
+    if remembered:
+        notebook["what_football_remembers"] = remembered
     days = (published - lead.date).days
     if days > 0:  # 27 Oct 2026: a 29 December game was written as if played on the 1 January edition's day
         notebook["when_it_happened"] = (f"{lead.date:%A %-d %B %Y}, {days} day{'s' if days > 1 else ''} before this edition"
@@ -839,6 +889,8 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
     model = get_papers_model()
     if top and (stronger := get_top_model()) and resolve_ai_api_key(None, model=stronger):
         model = stronger
+    if lead.kind == "travel_log" and resolve_ai_api_key(None, model=features.TRAVEL_MODEL):  # 23 Nov 2026: the column by DeepSeek Pro
+        model = features.TRAVEL_MODEL
     key = resolve_ai_api_key(None, model=model)
     if not key:
         raise StoryError("No API key is set for the papers' AI model chosen in Settings.")
@@ -853,6 +905,13 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
                            published=published.strftime("%-d %B %Y"), opening=form["opening"], headline_form=form["headline"])
     if lead.kind in KIND_NOTES:
         prompt += " " + KIND_NOTES[lead.kind]
+    if notebook_has(notebook, "the_shoot_out_score") or notebook_has(notebook, "who_goes_through"):
+        prompt += (" This game was decided as who_won, who_goes_through and the_shoot_out_score say: the headline, the standfirst "
+                   "and every line must have the winners and the losers the right way round (23 Nov 2026: a 3-1 shoot-out win "
+                   "for Uruguay was written as Brazil's). the_shoot_out lists each kick in order, scored or missed: use it, never "
+                   "a count of your own.")
+    if notebook.get("what_football_remembers"):
+        prompt += memories.WRITER_NOTE
     if lead.facts.get("in_crisis"):
         prompt += (" in_crisis (in the story facts) names a team in crisis by the papers' reading: let it colour the piece "
                    "(a crisis-hit side, a manager under strain) in a phrase or two; it is not the story.")
@@ -1027,6 +1086,26 @@ def _ask_with_questions(model: str, key: str, messages: list[dict], published: d
         return _ask(model, key, messages)
 
 
+# 23 Nov 2026, the user: "my take for inventing details: its permitted as long as it doesn't contradict the facts", and
+# then, for all stories: "We are adding meat to a spreadsheet. We can add the meat as long as it doesn't contradict the
+# numbers." An added detail the archive cannot check stays; only what contradicts it goes ("Slovan respond before
+# half-time" when their goal came on 89 minutes).
+def _faults(lead, found: list) -> list:
+    """The checker's findings that go back to the writer: the contradictions only."""
+    return [f for f in found if f.verdict == "wrong"]
+
+
+def _caps_words(connection, uid: int) -> dict:
+    """His caps and international goals as the game's profile has them (23 Nov 2026: the season rows of type 4 are not caps)."""
+    found = q.caps_of(connection, [uid]).get(uid)
+    if not found or not (found["caps"] or found["u21_caps"]):
+        return {}
+    if found.get("approximate"):  # no game counters: the season rows' sum, too high where spells overlap (24 Nov 2026)
+        return {"caps": f"about {found['caps']}", "international_goals": f"about {found['international_goals']}"}
+    return {"caps": found["caps"], "international_goals": found["international_goals"],
+            **({"under_21_caps": found["u21_caps"], "under_21_goals": found["u21_goals"]} if found["u21_caps"] else {})}
+
+
 def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: dict, lead, published: date) -> dict:
     """The article after the fact checker: its hard facts checked in the archive as of the article's day; the wrong and
     the unsupported go back to the writer once, and what is still wrong after that is cut (2 Nov 2026)."""
@@ -1039,7 +1118,7 @@ def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: di
     with db.engines[world_models.BIND].connect() as connection:
         game = _game(connection, lead)
         checker = fact_check.Checker(connection, as_of, game)
-        found = fact_check.problems([checker.check(c) for c in fact_check.claims(check_model, check_key, _all_text(article), notebook)])
+        found = _faults(lead, fact_check.problems([checker.check(c) for c in fact_check.claims(check_model, check_key, _all_text(article), notebook)]))
         if not found:
             return article
         for f in found:
@@ -1050,9 +1129,11 @@ def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: di
         fixed = _ask(model, key, messages)
         if hard_faults(text_faults(_all_text(fixed), {**notebook, "fact_check": [f.truth for f in found]})):
             fixed = article  # the fix brought new faults: the first draft, with the bad sentences cut
-        still = fact_check.problems([checker.check(c) for c in fact_check.claims(check_model, check_key, _all_text(fixed), notebook)])
+        still = _faults(lead, fact_check.problems([checker.check(c) for c in fact_check.claims(check_model, check_key, _all_text(fixed), notebook)]))
     if any(f.sentence and f.sentence in fixed["headline"] for f in still):
-        raise StoryError("The fact checker found a wrong headline twice: " + still[0].sentence[:120])
+        bad = next(f for f in still if f.sentence and f.sentence in fixed["headline"])
+        raise StoryError(f"The fact checker found the headline {'wrong' if bad.verdict == 'wrong' else 'not supported by the notebook'} "
+                         f"twice: {bad.sentence[:120]}" + (f" ({bad.truth[:200]})" if bad.truth else ""))
     for f in still:
         current_app.logger.info("fact check, cut: %s %r %s", f.verdict, f.sentence[:120], f.truth[:300])
     return fact_check.cut(fixed, still) if still else fixed

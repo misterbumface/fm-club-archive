@@ -69,7 +69,7 @@ def test_invoke_is_a_maker_and_draws_the_portraits(monkeypatch):
     assert picture_makers.draw_portrait("a face", 1) == b"png"
     picture_makers.draw("a scene", 1, 1344, 768)
     picture_makers.edit("in action", b"face", 1)
-    assert calls == [("draw", "Z-Image Turbo (Q8)", 1024), ("draw", "Z-Image Turbo (Q8)", 1344), ("edit", picture_makers.DEFAULT_INVOKE_EDIT)]
+    assert calls == [("draw", "Z-Image Turbo (Q8)", 1344), ("draw", "Z-Image Turbo (Q8)", 1344), ("edit", picture_makers.DEFAULT_INVOKE_EDIT)]
 
 
 def test_each_model_gets_the_qwen3_encoder_of_its_size():

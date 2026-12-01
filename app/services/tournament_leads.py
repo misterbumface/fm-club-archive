@@ -90,7 +90,23 @@ def _rounds(w, t: dict) -> dict[int, str]:
     for r in q.round_names(sorted(stages.values(), key=lambda games: str(games[0]["date"]))):
         for f in r["games"]:
             names[f["id"]] = r.get("name") or "Round"
-    return names
+    from app.services import tournament_shape  # the knockout stages named from the last editions (22 Nov 2026)
+
+    return tournament_shape.names(w, t, names, rows)
+
+
+def _stakes(w, t: dict, f: dict, rounds: dict[int, str]) -> dict:
+    """What a game decides, from the tournament's shape: a group game, how sides go through; a knockout game, what its
+    winner reaches, how many wins from the trophy and whom it meets next."""
+    from app.services import tournament_shape
+
+    if rounds.get(f["id"], "").startswith("Group"):
+        words = tournament_shape.format_words(tournament_shape.shape(w, t))
+        return {"how_sides_go_through": words} if words else {}
+    path = tournament_shape.path(w, t, f)
+    if f["home_goals"] is not None and "wins_from_the_trophy" in path:  # a report: the game is won (22 Nov 2026: "3" was read
+        path["wins_the_winner_still_needs"] = path.pop("wins_from_the_trophy") - 1  # as "three times the trophy winners")
+    return path
 
 
 def _group_lines(w, t: dict, teams: set[int]) -> list[str] | None:
@@ -177,6 +193,30 @@ def _score(f: dict) -> str:
     return score
 
 
+def _who_won(w, f: dict, round_name: str) -> dict:
+    """Who won, in words, and each shoot-out kick in order (23 Nov 2026: "Uruguay 1-1 after extra time, 3-1 on penalties
+    Brazil" was written as Brazil's win, with Brazil "three from three" from the spot)."""
+    from app.services.story_leads_now import _result_line, _score_text
+
+    line = _result_line(w, f)
+    facts = {"who_won": line[len(f"{f['date']}: {w.name(f['home_uid'])} {_score_text(f)} {w.name(f['away_uid'])}, "):]}
+    if f["home_penalties"] is not None:
+        kicks = w.rows("select g.side, g.kind, p.name from goals g left join people p on p.fm_uid = g.scorer_uid where g.fixture_id = :f "
+                       "and g.kind in (4, 5) order by g.seq", f=f["id"])
+        facts["the_shoot_out"] = [f"{k['name'] or 'unknown'} ({w.name(f['home_uid'] if k['side'] == 0 else f['away_uid'])}): "
+                                  f"{'scored' if k['kind'] == 4 else 'missed'}" for k in kicks] or None
+        winner = f["home_uid"] if f["home_penalties"] > f["away_penalties"] else f["away_uid"]
+        loser = f["away_uid"] if winner == f["home_uid"] else f["home_uid"]
+        facts["the_shoot_out_score"] = (f"{w.name(winner)} won it {max(f['home_penalties'], f['away_penalties'])}-"
+                                        f"{min(f['home_penalties'], f['away_penalties'])}; {w.name(loser)} lost it")
+    if round_name and not round_name.startswith("Group"):
+        r = q.result_for(f, f["home_uid"])[2]
+        if r in ("W", "L"):
+            winner, loser = (f["home_uid"], f["away_uid"]) if r == "W" else (f["away_uid"], f["home_uid"])
+            facts["who_goes_through"] = f"{w.name(winner)} go through; {w.name(loser)} are out"
+    return facts
+
+
 def _results(w, t: dict, games: list[dict], rounds: dict[int, str]) -> list[str]:
     return [f"{rounds.get(f['id'], '')}: {w.name(f['home_uid'])} {_score(f)} {w.name(f['away_uid'])}".strip(": ") for f in games]
 
@@ -199,6 +239,8 @@ def tournament_coverage(w) -> list:
 
 def _coverage(w, t: dict, Lead, _how_goals_went_in) -> list:
     """Every lead of one tournament in play this cycle, on its own beat (its own paper)."""
+    from app.services import tournament_expectations as expected
+
     rounds = _rounds(w, t)
     played = w.rows("select * from fixtures where competition_uid = :c and home_goals is not null and date > :s and date <= :u order by date, id",
                     c=t["uid"], s=str(w.since), u=str(w.until))
@@ -224,11 +266,14 @@ def _coverage(w, t: dict, Lead, _how_goals_went_in) -> list:
         goals = w.rows("select g.minute, g.added_time, g.side, g.kind, p.name from goals g left join people p on p.fm_uid = g.scorer_uid "
                        "where g.fixture_id = :f and g.kind in (0, 1, 2) order by g.minute, g.seq", f=f["id"])
         facts = {"tournament": label, "round": rounds.get(f["id"]), "date": str(f["date"]), "home": w.name(f["home_uid"]), "away": w.name(f["away_uid"]),
-                 "score": _score(f),
+                 "score": _score(f), **_who_won(w, f, rounds.get(f["id"]) or ""),
                  "goals": [f"{('own goal by ' if g['kind'] == 1 else '') + (g['name'] or 'unknown')} {g['minute']}{'+' + str(g['added_time']) if g['added_time'] else ''}'{' (pen)' if g['kind'] == 2 else ''} "
                            f"({w.name(f['home_uid'] if g['side'] == 0 else f['away_uid'])})" for g in goals] or None,
                  "how_the_goals_went_in": _how_goals_went_in(w, f),
                  "player_of_the_match": best[0]["name"] if best else None,
+                 "the_tournaments_top_scorers": _scorers(w, t, 5) or None,
+                 "how_strong_each_side_is": expected.expectations(w, t, (f["home_uid"], f["away_uid"])),
+                 **_stakes(w, t, f, rounds),
                  "our_players_in_it": [_player_words(p) for p in in_it] or None,
                  "groups_now": _group_lines(w, t, {f["home_uid"], f["away_uid"]}) if rounds.get(f["id"], "").startswith("Group") else None}
         leads.append(Lead("tournament_report", f"{label}, {rounds.get(f['id'], 'round')}: {w.name(f['home_uid'])} {_score(f)} {w.name(f['away_uid'])}",
@@ -246,7 +291,11 @@ def _coverage(w, t: dict, Lead, _how_goals_went_in) -> list:
                  "so_far_in_the_tournament": _results(w, t, so_far, rounds) or None,
                  "groups_now": _group_lines(w, t, teams) if rounds.get(f["id"], "").startswith("Group") else None,
                  "our_players_in_the_squads": [_player_words(p) for p in ours_all if p["team_uid"] in teams] or None,
-                 "last_meetings": [f"{m['date']}: {w.name(m['home_uid'])} {_score(m)} {w.name(m['away_uid'])}" for m in meetings] or None}
+                 # 23 Nov 2026: "England have the tournament's top scorer in Matt Allen" (4 goals; Jake Woolley had 7): the list
+                 "the_tournaments_top_scorers": _scorers(w, t, 5) or None,
+                 "last_meetings": [f"{m['date']}: {w.name(m['home_uid'])} {_score(m)} {w.name(m['away_uid'])}" for m in meetings] or None,
+                 "how_strong_each_side_is": expected.expectations(w, t, (f["home_uid"], f["away_uid"])),
+                 **_stakes(w, t, f, rounds)}
         leads.append(Lead("tournament_preview", f"{label}, {rounds.get(f['id'], 'round')} to come: {w.name(f['home_uid'])} v {w.name(f['away_uid'])}, {f['date']}",
                           w.until, weight * 10 * size_of(f, PREVIEW_SIZE), {k: v for k, v in facts.items() if v is not None},
                           [f"match:{f['date']}:{f['home_uid']}:{f['away_uid']}", f"competition:{t['uid']}", f"club:{f['home_uid']}", f"club:{f['away_uid']}"],
@@ -290,6 +339,10 @@ def _coverage(w, t: dict, Lead, _how_goals_went_in) -> list:
     from app.services import tournament_stories as more  # the groups as they stand, the camps, the fans (21 Nov 2026)
 
     leads += more.groups_now(w, t, label, weight, Lead) + more.road_to_the_final(w, t, label, weight, Lead)
+    leads += expected.shocks(w, t, label, weight, rounds, played, Lead)  # a favourite out, an outsider in the last four
+    from app.services import inquests
+
+    leads += inquests.tournament(w, t, label, weight, rounds, played, Lead)  # the inquest into a favourite's early exit (23 Nov 2026)
     for lead in leads:
         lead.beats.add(tournament_beat(label))
     # a side's camp and its fans are for its own country's paper only: three dozen of them would crowd the games out of the
@@ -406,6 +459,8 @@ def build_up(w, t: dict, weight: float, label: str) -> list:
     the squads, the games) and one of the whole field (the favourites, the holders, the stars)."""
     from app.services.story_leads import Lead
 
+    from app.services import tournament_shape
+
     groups = _groups(w, t)
     if not groups:
         return []
@@ -422,7 +477,7 @@ def build_up(w, t: dict, weight: float, label: str) -> list:
         words = squad_class(strength[team])
         return (f"{w.name(team)}: number {rank[team]} of {len(teams)} in the field on the squads called up"
                 + (f" ({words})" if words else "") + f", number {by_name[team]} by reputation"
-                + (f"; best known: {', '.join(p['name'] + ' (' + w.name(p['team_uid']) + ')' for p in stars)}" if stars else ""))
+                + (f"; best known: {', '.join(p['name'] + ' (' + (w.name(p['team_uid']) or 'without a club') + ')' for p in stars)}" if stars else ""))
 
     def ours(members) -> list[str]:
         return [f"{p['name']} ({w.name(p['team_uid'])}, {w.name(team)})" for team in members for p in squads[team] if p["team_uid"] in followed]
@@ -464,7 +519,8 @@ def build_up(w, t: dict, weight: float, label: str) -> list:
              "the_group_of_death": hardest,
              "the_best_known_players": [f"{p['name']} ({w.name(p['nation'])}, {w.name(p['team_uid'])})" for p in stars] or None,
              "our_clubs_players_in_the_squads": ours(ranked) or None, "after_the_groups": after,
-             "the_likely_bracket": bracket}
+             "the_likely_bracket": bracket,
+             "the_format": tournament_shape.format_words(tournament_shape.shape(w, t))}
     leads.append(Lead("tournament_field", f"{label}: the field, the favourites and the groups", w.until, weight * 10 * FIELD_SIZE,
                       {k: v for k, v in facts.items() if v is not None}, [f"competition:{t['uid']}"] + [f"club:{x}" for x in ranked[:4]],
                       {"world", "home"} if facts["our_clubs_players_in_the_squads"] else {"world"}, slug=f"{t['uid']}:{t['year']}"))

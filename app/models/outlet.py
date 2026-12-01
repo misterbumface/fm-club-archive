@@ -33,7 +33,7 @@ class Outlet(TimestampMixin, db.Model):
     @property
     def staff(self) -> list["Writer"]:
         """The writers who write for it now."""
-        return [w for w in self.writers if w.active]
+        return [w for w in self.writers if w.active and w.person_uid is None]  # a pundit writes his columns only
 
     def takes(self, beats: set[str]) -> bool:
         """True when a lead with these beats is on this outlet's beat."""
@@ -53,8 +53,16 @@ class Writer(TimestampMixin, db.Model):
     quirks: Mapped[str | None] = mapped_column(Text)  # habits, pet subjects, favourite words
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # a pundit (23 Nov 2026, app/services/pundits.py): a retired great of the game who writes columns only, never the
+    # paper's other stories; his clubs, his country and the memories he has told already are in profile
+    person_uid: Mapped[int | None] = mapped_column(Integer, index=True)
+    profile: Mapped[dict | None] = mapped_column(JSON)
 
     outlet: Mapped[Outlet] = relationship(back_populates="writers")
+
+    @property
+    def pundit(self) -> bool:
+        return self.person_uid is not None
 
     def as_dict(self) -> dict:
         return {"id": self.id, "name": self.name, "persona": self.persona, "style": self.style, "quirks": self.quirks or ""}

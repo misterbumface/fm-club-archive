@@ -182,12 +182,13 @@ def start_pictures(app: Flask, issue_ids: list[int], again: bool = False) -> Non
     _start(app, work)
 
 
-def start_competition_pictures(app: Flask, count: int) -> None:
-    """Draw Things pictures for the pools of the competitions in the news, in the background."""
+def start_competition_pictures(app: Flask, count: int, competition_uid: int | None = None) -> None:
+    """``count`` new pictures for one competition's pool, or for each competition in the news, in the background."""
     from app.services import article_pictures
 
     def work(set_status) -> None:
-        made = article_pictures.draw_competition_pools(count, progress=lambda text: set_status(f"Pictures: {text}"))
+        made = article_pictures.draw_competition_pools(count, progress=lambda text: set_status(f"Pictures: {text}"),
+                                                       competition_uid=competition_uid)
         set_status(f"Done: {made} competition picture{'s' if made != 1 else ''}.")
     _start(app, work)
 

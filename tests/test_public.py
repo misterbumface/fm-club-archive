@@ -461,6 +461,37 @@ def test_a_world_cup_in_play_puts_the_site_in_tournament_mode(site, monkeypatch)
             assert football.major_tournament(c) is None
 
 
+
+def test_two_tournaments_in_play_get_a_tab_each(site, monkeypatch):
+    """23 Nov 2026: with the Euro and the Copa América on together, the box showed the Euro only; one tab each now, the
+    biggest first, and the left column gets the last results and the next games."""
+    from app.models import world
+    from app.public import football
+
+    _league(site)
+    day = date(2064, 7, 8)
+    with site.app_context():
+        with db.engines[world.BIND].begin() as c:
+            c.execute(world.WorldCompetition.__table__.insert(), [
+                {"fm_uid": 1301388, "name": "European Football Championship", "short_name": "Euro", "abbreviation": "EC", "scope": "national_teams", "level": None, "reputation": 180},
+                {"fm_uid": 1301389, "name": "Copa América", "short_name": "Copa", "abbreviation": "CA", "scope": "national_teams", "level": None, "reputation": 160}])
+            sides = ("Belgium", "Spain", "England", "Norway", "Uruguay", "Brazil")
+            c.execute(world.WorldNation.__table__.insert(), [{"fm_uid": 800 + n, "name": name, "short_name": name, "abbreviation": name[:3].upper(), "adjective": name, "as_of": day}
+                                                             for n, name in enumerate(sides)])
+            c.execute(world.WorldTeam.__table__.insert(), [{"fm_uid": 900 + n, "nation_uid": 800 + n, "name": name, "age_limit": None, "as_of": day}
+                                                           for n, name in enumerate(sides)])
+            games = [(date(2064, 6, 14), 900, 901, 1, 0, 1301388), (date(2064, 7, 6), 902, 903, 1, 0, 1301388), (date(2064, 7, 9), 900, 901, None, None, 1301388),
+                     (date(2064, 7, 12), 901, 902, None, None, 1301388), (date(2064, 6, 20), 904, 905, 0, 0, 1301389), (date(2064, 7, 8), 904, 905, 1, 1, 1301389)]
+            c.execute(world.WorldFixture.__table__.insert(), [{"date": d, "home_uid": h, "away_uid": a, "competition_uid": comp, "stage": 1,
+                                                               "home_goals": hg, "away_goals": ag, "as_of": day} for d, h, a, hg, ag, comp in games])
+    monkeypatch.setattr(football, "today_of", lambda c: day)
+    front = site.test_client().get("/").data.decode()
+    tabs = front.split('class="thub-tabs"', 1)[1].split("</div>", 1)[0]
+    assert tabs.index("Euro 2064") < tabs.index("Copa América 2064")
+    euro, copa = front.split('id="thub-panel-1"', 1)[1].split('id="thub-panel-2"', 1)
+    assert "Latest results, 6 July" in euro and "Tomorrow" in euro and "Coming up" in euro and "12 Jul" in euro
+    assert "Today" in copa and "Uruguay" in copa and "Latest results, 20 June" in copa
+
 def test_the_public_site_shows_its_holding_page_when_taken_offline(site):
     from app.services import public_site
 
@@ -776,3 +807,25 @@ def test_the_ticker_and_the_links_under_the_lead(site):
     assert 'class="ticker"' in site.test_client().get("/section/europe").data.decode()  # on every page
     with site.test_request_context("/"):  # made once, not once a page: it doubled the export's time
         assert public.ticker() is public.ticker()
+
+
+def test_a_story_is_dated_on_its_own_day(site):
+    """25 Nov 2026: "I played 2-3 games and all the news stories came out on that day". A story shows its event's day
+    when that falls after the edition before and not after its own; the newest event comes first within an edition."""
+    from app.public import story_day
+
+    with site.app_context():
+        issue = WorldSoccerIssue.query.filter_by(publication_date=date(2063, 10, 27), status="published").one()
+        run, preview, europe = sorted(issue.articles, key=lambda a: a.sort_order)
+        run.lead = {"date": "2063-10-21"}  # a game between the two editions
+        preview.lead = {"date": "2063-10-25"}
+        europe.lead = {"date": "2063-10-12"}  # before the edition before: news only now
+        db.session.commit()
+        assert story_day(run) == date(2063, 10, 21) and story_day(europe) == date(2063, 10, 27)
+        assert [a.headline for a in stories()] == ["English clubs in Europe", "AEK v Chelsea: what to expect", "Chelsea's run goes on"]
+        from app.public import story_url
+
+        with site.test_request_context():
+            url = story_url(run)
+        page = site.test_client().get(url).get_data(as_text=True)
+    assert "21 October 2063" in page and "27 October 2063" not in page.split("<article>")[-1].split("</article>")[0]

@@ -1,11 +1,14 @@
 {# the game's cut-outs (faces, crests, trophies) sit in a frame; a photograph fills it, a curator's trophy photo too (21 Nov 2026) #}
 {% macro image(a, classes='') -%}
 {%- set src = picture(a) -%}
-{%- if src %}<img class="pic {{ 'contain' if src.startswith(('/faces/', '/logos/', '/trophies/')) }} {{ classes }}" src="{{ src }}" alt="" loading="lazy">
+{%- if src and src.startswith('/faces/') and not src.startswith('/faces/wide/') -%}
+{#- a square face in the wide frame: the same photograph blurred behind it, not a grey border (28 Nov 2026) -#}
+<span class="pic face {{ classes }}" style="--behind: url('{{ src }}')"><img src="{{ src }}" alt="" loading="lazy"></span>
+{%- elif src %}<img class="pic {{ 'contain' if src.startswith(('/logos/', '/trophies/')) }} {{ classes }}" src="{{ src }}" alt="" loading="lazy">
 {%- else %}<div class="pic empty {{ classes }}">{{ section_name(section_of(paper_section(a))) }}</div>{% endif -%}
 {%- endmacro %}
 {% macro tag(a) -%}
-<span class="tag"><b>{{ paper_section(a) }}</b>{{ a.issue.publication_date.strftime('%-d %b %Y') }}</span>
+<span class="tag"><b>{{ paper_section(a) }}</b>{{ story_day(a).strftime('%-d %b %Y') }}</span>
 {%- endmacro %}
 {% macro game(g, show_competition=False) -%}
 <li class="game">
@@ -79,8 +82,15 @@
 {%- endmacro %}
 
 {# The front page's box for a major tournament in play. #}
-{% macro tournament_hub(hub) -%}
-<section class="thub">
+{% macro tournament_hubs(hubs) -%}
+{# 23 Nov 2026: one tab per tournament in play (the Euro and the Copa América together); radio buttons, so the static site needs no script #}
+<section class="thub{{ ' tabbed' if hubs|length > 1 }}">
+  {% if hubs|length > 1 %}{% for hub in hubs %}<input type="radio" name="thub-tab" id="thub-{{ loop.index }}" class="thub-radio"{{ ' checked' if loop.first }}>{% endfor %}
+  <div class="thub-tabs" role="tablist">{% for hub in hubs %}<label for="thub-{{ loop.index }}" role="tab">{{ hub.short }} {{ hub.label }}</label>{% endfor %}</div>{% endif %}
+  {% for hub in hubs %}<div class="thub-panel" id="thub-panel-{{ loop.index }}">{{ hub_panel(hub) }}</div>{% endfor %}
+</section>
+{%- endmacro %}
+{% macro hub_panel(hub) -%}
   <div class="thub-head"><h2><a href="{{ tournament_url(hub.uid, hub.name) }}">{{ hub.name }} {{ hub.label }}</a>
     <small>{% if hub.phase == 'about to start' %}starts in {{ hub.days_to_go }} day{{ 's' if hub.days_to_go != 1 }}{% elif hub.phase == 'over' %}the final was played{% else %}day {{ hub.day }}{% if hub.round %} · {{ hub.round }}{% endif %}{% endif %} · {{ hub.played }} of {{ hub.games }} games played</small></h2>
     <a href="{{ tournament_url(hub.uid, hub.name) }}">Tables, rounds and scorers ›</a></div>
@@ -88,13 +98,14 @@
     <div>{% if hub.opening %}<h3>Opening day, {{ hub.first.strftime('%-d %B') }}</h3><ul class="games">{% for g in hub.opening %}{{ game(g) }}{% endfor %}</ul>{% endif %}
       {% if hub.today_games %}<h3>Today</h3><ul class="games">{% for g in hub.today_games %}{{ game(g) }}{% endfor %}</ul>{% endif %}
       {% if hub.yesterday %}<h3>Yesterday</h3><ul class="games">{% for g in hub.yesterday %}{{ game(g) }}{% endfor %}</ul>{% endif %}
-      {% if hub.tomorrow and not hub.today_games %}<h3>Tomorrow</h3><ul class="games">{% for g in hub.tomorrow %}{{ game(g) }}{% endfor %}</ul>{% endif %}</div>
+      {% if hub.last_results %}<h3>Latest results, {{ hub.last_results[0].date.strftime('%-d %B') }}</h3><ul class="games">{% for g in hub.last_results %}{{ game(g) }}{% endfor %}</ul>{% endif %}
+      {% if hub.tomorrow %}<h3>Tomorrow</h3><ul class="games">{% for g in hub.tomorrow %}{{ game(g) }}{% endfor %}</ul>{% endif %}
+      {% if hub.next_games and not hub.opening %}<h3>Coming up</h3><ul class="games">{% for g in hub.next_games %}{{ game(g) }}{% endfor %}</ul>{% endif %}</div>
     <div>{% if hub.watch %}<h3>Players to watch</h3>{{ best_table(hub.watch, stats=False) }}
       {% elif hub.best %}<h3>Best players so far</h3>{{ best_table(hub.best) }}{% endif %}</div>
     <div>{% if hub.scorers %}<h3>Top scorers</h3><table class="ours">{% for s in hub.scorers %}<tr><td><a href="{{ player_url(s.scorer_uid, s.name) }}">{{ s.name or 'Unknown' }}</a> <span style="color:var(--muted)">{{ s.team.name or '' }}</span></td><td class="n"><b>{{ s.goals }}</b></td></tr>{% endfor %}</table>{% endif %}
       {% if hub.board.groups %}<h3 style="margin-top:12px">{{ "Leaders" if hub.played else "Groups" }}</h3><p style="margin:0;font-size:14px">{% for g in hub.board.groups %}<a href="{{ tournament_url(hub.uid, hub.name) }}#tables">{{ g.name }}</a>: {% if hub.played %}{{ g.table[0].team.name }}{% if g.table|length > 1 %}, {{ g.table[1].team.name }}{% endif %}{% else %}{{ g.table|map(attribute='team')|map(attribute='name')|join(', ') }}{% endif %}{{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}</div>
   </div>
-</section>
 {%- endmacro %}
 
 {# In Brief: one day's short stories as a log, each a bold headline and its paragraph (21 Nov 2026) #}

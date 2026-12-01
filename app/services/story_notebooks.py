@@ -345,9 +345,7 @@ def club_season_notebook(connection: Connection, club_uid: int, season: int) -> 
     nations = {p["fm_uid"]: p for p in q._rows(connection,
         "select p.fm_uid, p.birth_date, n.adjective from people p left join nations n on n.fm_uid = p.nation_uid where p.fm_uid in "
         f"({','.join(str(int(p['uid'])) for p in data['players']) or '0'})")}
-    caps = {r["person_uid"]: r for r in q._rows(connection,
-        "select person_uid, sum(starts + substitute_appearances) games, sum(goals) goals from player_seasons where team_uid = :t "
-        "and season_start = :s and kind = 4 group by 1", t=club_uid, s=season)}
+    caps = q.caps_of(connection, [p["uid"] for p in data["players"]])  # the game's own totals (23 Nov 2026)
     positions = q.main_positions(connection, [p["uid"] for p in data["players"]])
     season_start = date.fromisoformat(start)
     for p in data["players"][:SQUAD_SIZE]:
@@ -356,7 +354,7 @@ def club_season_notebook(connection: Connection, club_uid: int, season: int) -> 
                       "position": POSITION_WORDS.get(positions.get(p["uid"]), positions.get(p["uid"])),
                       "games": p["apps"], "goals": p["goals"], "assists": p["assists"], "league_games": p["league_apps"],
                       "league_goals": p["league_goals"], "player_of_the_match": p["pom"], "average_rating": p["rating"],
-                      "awards": p["awards"], "national_team_games": (caps.get(p["uid"]) or {}).get("games")})
+                      "awards": p["awards"], "caps": _caps_text(caps.get(p["uid"]))})
 
     def move(t: dict, side: str) -> dict:
         return {"date": str(t["date"]), "player": t["name"], "kind": q.TRANSFER_KINDS.get(t["kind"]), side: names.team(t[f"{side}_uid"]),
@@ -739,6 +737,10 @@ def match_notebook(connection: Connection, fixture_id: int) -> dict | None:
         "penalties": f"{f['home_penalties']}-{f['away_penalties']}" if f["home_penalties"] is not None else None,
         "attendance": f["attendance"] or None, "away_fans": f["away_fans"] or None,
         "goals": [goal(g) for g in data["goals"] if g["kind"] in (0, 1, 2)],
+        # goal kind 3 is a sending-off (23 Nov 2026, Astra: Friska's 18th-minute red card, Arsenal v Chelsea): known for
+        # every game, with a match report or not
+        "sent_off": [f"{g['name'] or 'unknown'} ({names.team(f['home_uid'] if g['side'] == 0 else f['away_uid'])}) {_minute(g)}"
+                     for g in data["goals"] if g["kind"] == 3] or None,
         "chances_that_were_not_goals": [
             {"at": f"{sh['minute']}:{sh['second']:02d}", "team": names.team(f["home_uid"] if sh["side"] == 0 else f["away_uid"]),
              "player": sh["name"], "what": chance_words(sh["outcome"], sh["across"], sh["height"]),
@@ -885,3 +887,10 @@ def _next_round(after: dict | None, names: "_Lookup") -> dict | None:
                         "next_game": f"{names.team(game['home'])} v {names.team(game['away'])} on {game['date']}"}
     first, second = (names.team(team) for team in after["winner_of"])
     return facts | {"opponent": f"the winner of {first} v {second}, still to be decided; it can only be one of these two"}
+
+
+def _caps_text(found: dict | None):
+    """A squad player's caps for the writer: the game's count, or "about N" when only the season rows' sum is known."""
+    if not found or not found["caps"]:
+        return None
+    return f"about {found['caps']}" if found.get("approximate") else found["caps"]

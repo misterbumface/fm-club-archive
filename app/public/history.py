@@ -34,14 +34,14 @@ def cached(c: Connection, key: tuple, make):
     return _cache[(key, day)]
 
 
-def trophy(uid: int | None) -> str | None:
-    """The curator's trophy picture, then the shipped one, then the competition's logo."""
+def trophy(uid: int | None, fit=None) -> str | None:
+    """The curator's trophy picture (the first ``fit`` accepts), then the shipped one, then the competition's logo."""
     if not uid:
         return None
     from app.services import world_images
     from app.services.logo_assets import resolve_logo_path, trophy_path
 
-    uploaded = world_images.uploaded_trophy_url(uid)
+    uploaded = world_images.uploaded_trophy_url(uid, fit)
     if uploaded:
         return uploaded
     if trophy_path(uid):
@@ -159,9 +159,21 @@ def records(c: Connection) -> dict:
         for row in titles + continental:
             row["team"] = teams.get(row["team_uid"], {})
         return {"scorers": people(CLUB_KINDS, "goals"), "games": people(CLUB_KINDS, "games"),
-                "caps": people(f"({INTERNATIONAL})", "games"), "international_goals": people(f"({INTERNATIONAL})", "goals"),
+                "caps": _caps_leaders(c, "caps"), "international_goals": _caps_leaders(c, "international_goals"),
                 "titles": titles, "continental": continental, "wins": _games(c, wins)}
     return cached(c, ("records",), make)
+
+
+def _caps_leaders(c: Connection, order: str) -> list[dict]:
+    """The most caps or international goals by the game's own totals (world_queries.caps_of: the newest counters, or the
+    approximate sum of the season rows for a player the game kept none for)."""
+    found = q.caps_of(c)
+    key = "caps" if order == "caps" else "international_goals"
+    top = sorted(found.values(), key=lambda r: -(r[key] or 0))[:RECORDS]
+    names = {r["fm_uid"]: r["name"] for r in q._rows(c, f"select fm_uid, name from people where fm_uid in ({','.join(str(r['person_uid']) for r in top) or '0'})")}
+    return [{"person_uid": r["person_uid"], "name": names.get(r["person_uid"], ""), "games": f"about {r['caps']}" if r.get("approximate") else r["caps"],
+             "goals": f"about {r['international_goals']}" if r.get("approximate") else r["international_goals"],
+             "approximate": r.get("approximate", False)} for r in top]
 
 
 def legends(c: Connection) -> list[dict]:

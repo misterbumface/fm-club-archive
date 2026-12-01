@@ -2,6 +2,7 @@
 
 import random
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -186,3 +187,42 @@ def test_a_pool_takes_every_scene_once_before_it_repeats_one():
     taken = {article_pictures.fill(s, club_teams) for s in article_pictures.CLUB_SCENES[1:]}
     club, _ = article_pictures.club_prompt("Chelsea", random.Random(1), used=taken, teams=club_teams)
     assert club == article_pictures.fill(article_pictures.CLUB_SCENES[0], club_teams)
+
+
+def test_a_tournament_pool_keeps_pictures_of_no_team(monkeypatch, small_world):
+    """22 Nov 2026: a match story takes only a photo of its own sides or of none; every Copa photo showed a team, so Peru v
+    Chile got the trophy each time. A tournament's pool keeps TOURNAMENT_NEUTRAL pictures of no team, on top of its pool."""
+    import io
+
+    from PIL import Image
+
+    from app.services import world_queries as q
+
+    def fake_draw(prompt, seed):
+        out = io.BytesIO()
+        Image.new("RGB", (64, 40)).save(out, format="PNG")
+        return out.getvalue()
+
+    def picture(caption):
+        return SimpleNamespace(id=0, caption=caption, links=[], tags_json=None, is_active=True)
+
+    pool = [picture(f"Copa: {article_pictures.fill(scene, {'team': 'Peru', 'rival': 'Chile'})}")
+            for scene in article_pictures.TOURNAMENT_SCENES[:5]] + [picture(f"Copa: {article_pictures.NEUTRAL_SCENES[0]}")]
+    added = []
+
+    def add(ref, kind, data, caption, extension):
+        added.append(caption)
+        pool.append(picture(caption))
+        return pool[-1]
+
+    monkeypatch.setattr(article_pictures, "_draw", fake_draw)
+    monkeypatch.setattr(q, "competition", lambda c, uid: {"name": "Copa América 2064", "scope": "national_teams"})
+    monkeypatch.setattr(world_images, "pictures", lambda ref, kinds=None: pool)
+    monkeypatch.setattr(world_images, "add_generated_image", add)
+    assert article_pictures.draw_competition_pictures(1301389, 6) == 6  # six new: first the five of no team it lacks
+    scenes = [caption.split(": ", 1)[1] for caption in added]
+    assert all(scene in article_pictures.NEUTRAL_SCENES for scene in scenes[:5]) and len(set(scenes[:5])) == 5
+    assert article_pictures.NEUTRAL_SCENES[0] not in scenes[:5] and scenes[5] not in article_pictures.NEUTRAL_SCENES
+    added.clear()
+    assert article_pictures.draw_competition_pictures(1301389, 2) == 2  # six of no team now: both of teams
+    assert not any(caption.split(": ", 1)[1] in article_pictures.NEUTRAL_SCENES for caption in added)

@@ -376,3 +376,20 @@ def test_his_calm_head_is_made_once_per_portrait(monkeypatch, tmp_path):
     import os
     os.utime(portrait, ns=(1, 2))  # a new portrait: a new calm head, the old one gone
     assert wp.calm_head(5, "u") == b"calm" and len(made) == 2 and len(list((tmp_path / "calm").glob("5-*.png"))) == 1
+
+
+def test_a_wide_portrait_is_kept_for_the_articles_and_cut_square_for_the_rest(tmp_path, monkeypatch):
+    """28 Nov 2026: "16:9 pictures fit better in articles". A new portrait is drawn wide: kept whole for the articles, cut
+    square for the cards and the game; a square picture saved later (his own, an age-up) retires the wide one."""
+    from PIL import Image
+
+    monkeypatch.setattr(wp, "ARCHIVE_FACES", tmp_path / "archive")
+    monkeypatch.setattr(wp, "WIDE_FACES", tmp_path / "archive" / "wide")
+    monkeypatch.setattr(wp, "cut_out", lambda png: png)
+    monkeypatch.setattr(wp, "face_box", lambda png: None)
+    archive_copy = wp.save_portrait(7, _png(Image.new("RGB", (1344, 768), (30, 90, 160))), faces_dir=tmp_path / "none")
+    wide = wp.wide_picture_of(7, archive_copy)
+    assert Image.open(archive_copy).size == (wp.ARCHIVE_SIZE, wp.ARCHIVE_SIZE)
+    assert wide is not None and Image.open(wide).size == (wp.WIDE_WIDTH, round(768 * wp.WIDE_WIDTH / 1344))
+    archive_copy = wp.save_portrait(7, _png(Image.new("RGB", (64, 64), (90, 30, 160))), faces_dir=tmp_path / "none")
+    assert wp.wide_picture_of(7, archive_copy) is None and not wide.exists()

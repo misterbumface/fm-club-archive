@@ -12,6 +12,7 @@ from __future__ import annotations
 from app.models.app_setting import AppSetting
 from app.models.archive_image import ArchiveImage, ArchiveImageLink
 from app.models.match_text import MatchText
+from app.models.memory import KeptCharacter, Memory, RememberedArticle
 from app.models.outlet import Outlet, Writer
 from app.models.person_bio import PersonBio, PersonOldText
 from app.models.social import SocialAccount, SocialPost
@@ -24,10 +25,13 @@ from app.models.world_story import ClubSeasonChapter, ClubSeasonStory, ClubText,
 from app.models import world  # noqa: F401  (the archive rebuilt from saves; own database)
 
 __all__ = [
+    "KeptCharacter",
     "AppSetting",
     "ArchiveImage",
     "ArchiveImageLink",
     "ClubSeasonChapter",
+    "Memory",
+    "RememberedArticle",
     "ClubSeasonStory",
     "ClubText",
     "EditionChapter",

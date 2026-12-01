@@ -160,6 +160,21 @@ def test_a_youth_team_player_is_no_dressing_room_story_and_no_team_mate_taking_s
     assert side.headline == "3 Chelsea players take Big Star's side"
 
 
+def test_a_transfer_request_is_its_own_story(small_world):
+    """22 Nov 2026: Billy Laing, "(Asked to leave) Wants a new challenge as achieved everything at current club", is a concern
+    10/660 in the save; the story is that he asked to leave, not that he is unsettled."""
+    _moods(small_world)
+    with small_world.begin() as c:
+        c.execute(world.WorldPersonConcern.__table__.insert(), [_concern(101, 1, (10, 660), date(2063, 9, 13), stage=255)])
+    with small_world.connect() as c:
+        w = _World(c, date(2063, 9, 1), SAVE_DAY, (CHELSEA,))
+        found = dressing.unsettled(w)
+    (request,) = [lead for lead in found if lead.kind == "transfer_request"]
+    assert request.headline.endswith("asks to leave Chelsea") and request.facts["asked_on"] == "2063-09-13"
+    assert request.facts["what_the_club_answered"] == "not known from the save" and "transfers" in request.beats
+    assert all(lead.kind == "unsettled" for lead in found if lead.facts["player"] != request.facts["player"])
+
+
 def test_a_players_favourite_and_disliked_clubs_reach_the_writers(small_world):
     """10 Nov 2026: Ferrer a Vallecano supporter, Valera with no time for Real Madrid, Valencia or Barcelona: the drama the
     papers and the bios may use, with the reason the game names; a passing fondness and a mild dislike are left out."""

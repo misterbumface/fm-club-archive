@@ -29,3 +29,16 @@ def test_the_picture_prompt_takes_the_writers_scene(app):
     assert article_pictures.illustration_prompt(article).startswith("A small soccer ground at dusk. ")
     article.lead.pop("picture")
     assert "documentary" not in article_pictures.illustration_prompt(article)  # the scenes of its kind
+
+
+def test_a_story_keeps_inventions_that_contradict_nothing():
+    """23 Nov 2026, the user: inventing details "is permitted as long as it doesn't contradict the facts", in all stories."""
+    from types import SimpleNamespace
+
+    from app.services import article_writer
+    from app.services.fact_check import Finding
+
+    found = [Finding("A shot hit the post.", {}, "unsupported"), Finding("Slovan replied before half-time.", {}, "wrong", "their goal came on 89'")]
+    trip, report = SimpleNamespace(kind="travel_log"), SimpleNamespace(kind="tournament_report")
+    assert [f.sentence for f in article_writer._faults(trip, found)] == ["Slovan replied before half-time."]
+    assert article_writer._faults(report, found) == article_writer._faults(trip, found)

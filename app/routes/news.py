@@ -30,7 +30,7 @@ def _picture(article: WorldSoccerArticle) -> tuple[str | None, bool]:
     """The article's picture, and whether it is only a crest (shown as a small badge): its own picture,
     the archive's pictures of its subjects (stadium, photograph, match day), a face, a trophy, the club's
     stadium from the game's stadium pack, a crest."""
-    from app.routes.world import crest_url, face_url, stadium_url, trophy_url, world_pictures
+    from app.routes.world import crest_url, face_url, stadium_url, trophy_url, wide_face_url, world_pictures
 
     if article.image_url:
         return article.image_url, False
@@ -43,7 +43,7 @@ def _picture(article: WorldSoccerArticle) -> tuple[str | None, bool]:
     for ref in refs:
         kind, _, rest = ref.partition(":")
         uid = int(rest.split(":")[0]) if kind in ("person", "edition", "competition", "club") else None
-        picture = face_url(uid) if kind == "person" else trophy_url(uid) if kind in ("edition", "competition") else None
+        picture = (wide_face_url(uid) or face_url(uid)) if kind == "person" else trophy_url(uid) if kind in ("edition", "competition") else None
         if picture:
             return picture, False
     for ref in refs:
@@ -127,11 +127,12 @@ def desk():
             latest.append({"issue": issue, "outlet": outlet, "articles": len(issue.articles)})
     window = editions.cycle_window()
     job = save_jobs.job()
-    from app.services import picture_makers
+    from app.services import article_pictures, picture_makers
 
     return render_template("news/desk.html", drafts=by_outlet, latest=latest, window=window, job=job,
                            busy=job["busy"], saves=save_jobs.list_saves()[:15], due=editions.next_cycle_due(),
-                           picture_maker=picture_makers.MAKERS[picture_makers.maker()])
+                           picture_maker=picture_makers.MAKERS[picture_makers.maker()],
+                           competitions=article_pictures.competition_choices() if latest else [])
 
 
 @news_bp.get("/app/newest-save")
@@ -253,7 +254,7 @@ def draw_front_pages():
 def gallery():
     """Every picture the archive made or keeps: the library (pools, uploads, portraits) and the stories' drawn pictures,
     to delete the bad ones."""
-    from app.services import article_pictures, world_images
+    from app.services import article_pictures, photo_teams, world_images
     from app.services.world_soccer import world_ref_context
 
     labels: dict[str, str] = {}
@@ -268,10 +269,25 @@ def gallery():
                 labels[ref] = ref
         return labels[ref]
 
-    images = [{"image": image, "label": ", ".join(label(link.world_ref) for link in image.links) or "—"} for image in world_images.library()]
+    choices: dict[str, list[str]] = {}  # subject -> the teams its photos may show, for the team picker
+
+    def subject(image) -> str | None:
+        ref = next((link.world_ref for link in image.links if link.relation == "subject" and link.world_ref), None)
+        if ref and not ref.startswith("person:") and image.kind in photo_teams.KINDS and ref not in choices:
+            try:
+                choices[ref] = sorted(photo_teams.candidates(ref))
+            except Exception:  # noqa: BLE001 - a reference the world no longer has
+                choices[ref] = []
+        return ref if ref in choices and choices[ref] else None
+
+    images = [{"image": image, "label": ", ".join(label(link.world_ref) for link in image.links if link.relation != world_images.SHOWS) or "—",
+               "teams": ", ".join(link.label or str(link.entity_id) for link in image.links if link.relation == world_images.SHOWS),
+               "ref": subject(image), "guess": photo_teams.guessed(image)}
+              for image in world_images.library()]
     stories = article_pictures.illustrated_articles()
     days = sorted({i["image"].created_at.strftime("%Y-%m-%d") for i in images if i["image"].created_at}, reverse=True)
-    return render_template("news/gallery.html", images=images, stories=stories, kinds=sorted({i["image"].kind for i in images}), days=days)
+    return render_template("news/gallery.html", images=images, stories=stories, kinds=sorted({i["image"].kind for i in images}), days=days,
+                           choices={ref: teams for ref, teams in choices.items() if teams})
 
 
 @news_bp.post("/desk/gallery/delete")
@@ -327,13 +343,16 @@ def draw_club_pictures():
 @news_bp.post("/desk/competition-pictures")
 def draw_competition_pictures():
     """Draw Things pictures for the pools of the competitions in the news: a few each, shared by their stories."""
-    count = max(1, min(request.form.get("count", 6, type=int), 24))
+    count = max(1, min(request.form.get("count", 6, type=int), 30))
+    competition = request.form.get("competition", type=int) or None
     try:
-        save_jobs.start_competition_pictures(current_app._get_current_object(), count)
+        save_jobs.start_competition_pictures(current_app._get_current_object(), count, competition)
     except RuntimeError as exc:
         flash(str(exc), "error")
     else:
-        flash(f"Drawing up to {count} pictures for each competition in the news (about half a minute each). The panel below shows the progress.", "info")
+        where = "the chosen competition" if competition else "each competition in the news"
+        flash(f"Drawing {count} new pictures for {where}, one club each, the clubs with the fewest first (about half a minute each). "
+              "The panel below shows the progress.", "info")
     return redirect(url_for("news.desk"))
 
 

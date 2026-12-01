@@ -1,14 +1,17 @@
 """The automatic switch (25 Oct 2026): while it is on and the app runs, the archive watches the game's folder, and when a
 newer save of its own appears it does by itself what the desk does by hand: import the save, make the news cycle, and
 put the paper in the cloud when a Cloudflare token is set. The game writes a save in pieces, so a save counts only once it
-has been still for SETTLE_SECONDS."""
+its final directory is complete or the original settling interval has elapsed."""
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from datetime import datetime
+
+import zstandard
 
 from app.extensions import db
 from app.models.app_setting import AppSetting
@@ -18,7 +21,7 @@ log = logging.getLogger(__name__)
 SETTING = "auto_pilot"
 LAST_SETTING = "auto_pilot_last"  # what the last automatic run did, for the settings card
 FAILED_SETTING = "auto_pilot_failed"  # the save (name and file time) whose automatic run failed: not tried again until the game writes it again
-CHECK_SECONDS = 120  # between looks at the game's folder
+CHECK_SECONDS = 5  # between looks at the game's folder
 SETTLE_SECONDS = 90  # a save must be this old before it is read (the game is still writing a younger one)
 last_look: datetime | None = None  # when the watcher last looked (this process; the settings card shows it)
 
@@ -66,6 +69,31 @@ def _set(key: str, value: str) -> None:
     db.session.commit()
 
 
+def _finished_directory(path, modified) -> bool:
+    """Recognize the completed FM24 directory at EOF using only the tail of the file."""
+    from app.services.fm_save import SECTION_HEADER
+
+    try:
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            if datetime.fromtimestamp(stat.st_mtime) != modified:
+                return False
+            stream.seek(max(0, stat.st_size - 256 * 1024))
+            tail = stream.read()
+            header = SECTION_HEADER + bytes((8, 0, 0))
+            offset = tail.rfind(header)
+            if offset < 0:
+                return False
+            frame = zstandard.ZstdDecompressor().decompressobj()
+            directory = frame.decompress(tail[offset + len(header):])
+            current = path.stat()
+            return (frame.eof and not frame.unused_data and b"game_db" in directory
+                    and (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                    == (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns))
+    except (OSError, zstandard.ZstdError):
+        return False
+
+
 def due(now: datetime | None = None):
     """The save to read now: this archive's newest, not read yet or changed since, and still for SETTLE_SECONDS."""
     from app.services import save_jobs
@@ -74,7 +102,9 @@ def due(now: datetime | None = None):
     if save is None:
         return None
     age = ((now or datetime.now()) - save.modified).total_seconds()
-    return save if age >= SETTLE_SECONDS else None
+    if age >= SETTLE_SECONDS or (age >= CHECK_SECONDS and _finished_directory(save_jobs.GAMES_DIR / save.name, save.modified)):
+        return save
+    return None
 
 
 def watching() -> dict:
@@ -88,7 +118,7 @@ def watching() -> dict:
     elif not newest.new:
         state = f"{newest.name} is read (game date {newest.game_date:%-d %B %Y})" if newest.game_date else f"{newest.name} is read"
     elif (datetime.now() - newest.modified).total_seconds() < SETTLE_SECONDS:
-        state = f"{newest.name} is being written; it is read once it has been still for {SETTLE_SECONDS} seconds"
+        state = f"{newest.name} is waiting for the watcher to confirm the save is complete"
     else:
         state = f"{newest.name} is new and waits for the next look"
     return {"last_look": last_look, "newest": state}

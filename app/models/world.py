@@ -146,6 +146,30 @@ class WorldClubRelation(db.Model):
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
 
 
+class WorldClubObjective(db.Model):
+    """One of a club's board or supporter objectives (its Club Vision) as the newest save has them
+    (fm_save.read_club_objectives): data for the writers and the story leads, not shown on the pages. The game works out
+    each objective's status when it shows it; the archive judges it from its own facts (club_objectives.judge)."""
+
+    __bind_key__ = BIND
+    __tablename__ = "club_objectives"
+
+    club_uid: Mapped[int] = mapped_column(Integer, primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)  # the save's order
+    side: Mapped[str] = mapped_column(String(12), nullable=False)  # board or supporters
+    kind: Mapped[int] = mapped_column(Integer, nullable=False)  # fm_save.OBJECTIVE_TEXTS
+    text: Mapped[str] = mapped_column(String(160), nullable=False)
+    importance: Mapped[int] = mapped_column(Integer, nullable=False)  # 0-10 (fm_save.importance_name)
+    subject_club_uid: Mapped[int | None] = mapped_column(Integer)  # the club it names
+    number: Mapped[int | None] = mapped_column(Integer)
+    set_on: Mapped[date | None] = mapped_column(Date)
+    # a season objective or a 5-year-plan target (23 Nov 2026): its deadline (the end of that season) and the competition it
+    # names; the lists keep past seasons' targets too
+    due: Mapped[date | None] = mapped_column(Date)
+    competition_uid: Mapped[int | None] = mapped_column(Integer)
+    as_of: Mapped[date] = mapped_column(Date, nullable=False)
+
+
 class WorldClubFinance(db.Model):
     """A club's money as one save has it (fm_save.read_club_finances), in pounds: one row per club and save date,
     so the archive keeps its history."""
@@ -259,6 +283,26 @@ class WorldPlayerSnapshot(db.Model):
     left_foot: Mapped[int | None] = mapped_column(Integer)  # 1-20
     right_foot: Mapped[int | None] = mapped_column(Integer)
     preferred_moves: Mapped[list | None] = mapped_column(JSON)  # fm_save.PREFERRED_MOVES: the editor's "Player Traits"
+    # the profile's international totals (fm_save.read_caps, 23 Nov 2026): the game's own caps and goals, senior and U21
+    caps: Mapped[int | None] = mapped_column(Integer)
+    international_goals: Mapped[int | None] = mapped_column(Integer)
+    u21_caps: Mapped[int | None] = mapped_column(Integer)
+    u21_goals: Mapped[int | None] = mapped_column(Integer)
+
+
+class WorldRetiredCaps(db.Model):
+    """A retired player's international totals (fm_save.read_retired_caps, 24 Nov 2026): the game keeps the profile
+    counters in retirement_manager.dat, where he has no player record and so no snapshot."""
+
+    __bind_key__ = BIND
+    __tablename__ = "retired_caps"
+
+    person_uid: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    caps: Mapped[int] = mapped_column(Integer, nullable=False)
+    international_goals: Mapped[int] = mapped_column(Integer, nullable=False)
+    u21_caps: Mapped[int] = mapped_column(Integer, nullable=False)
+    u21_goals: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class WorldEdition(db.Model):

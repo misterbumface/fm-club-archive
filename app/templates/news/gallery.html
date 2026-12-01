@@ -10,9 +10,22 @@
   .gallery figure { margin: 0; border: 1px solid var(--line, #ddd); border-radius: 6px; overflow: hidden; background: #fff; position: relative; }
   .gallery img { width: 100%; aspect-ratio: 3 / 2; object-fit: cover; display: block; }
   .gallery figure.hidden img { opacity: .35; }
-  .gallery figcaption { padding: 6px 8px; font-size: 12px; line-height: 1.3; }
+  .gallery figcaption { display: block; padding: 6px 8px; font-size: 12px; line-height: 1.3; }  /* world.css makes it a flex row */
+  .gallery .cap { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .gallery .pick { position: absolute; top: 6px; left: 6px; transform: scale(1.4); }
   .gallery .act { display: flex; gap: 6px; justify-content: space-between; align-items: center; margin-top: 4px; }
+  .gallery .team-names { flex: 1; min-width: 0; font-weight: 600; color: var(--ink, #222); }
+  .gallery .team-names.guess { font-weight: 400; font-style: italic; }
+  .gallery .team-names.guess::before { content: "Guess: "; color: var(--muted); }
+  .gallery .team-names.muted { font-weight: 400; color: var(--muted); }
+  #team-picker { border: 1px solid var(--line, #ddd); border-radius: 10px; padding: 16px; width: min(560px, 92vw); }
+  #team-picker::backdrop { background: rgba(0,0,0,.35); }
+  #team-picker h3 { margin: 0 0 4px; }
+  #team-picker .chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 50vh; overflow: auto; margin: 10px 0; }
+  #team-picker .chip { border: 1px solid var(--line, #ccc); border-radius: 999px; padding: 4px 10px; background: #fff; cursor: pointer; font-size: 13px; }
+  #team-picker .chip[aria-pressed="true"] { background: #1f3b5c; border-color: #1f3b5c; color: #fff; }
+  #team-picker .foot { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
+  #team-picker .foot .muted { margin-right: auto; }
   .bar { display: flex; gap: 12px; align-items: center; margin: 12px 0; flex-wrap: wrap; }
 </style>
 <form method="post" action="{{ url_for('news.gallery_delete') }}">
@@ -25,18 +38,25 @@
     <span class="muted" id="f-shown"></span>
     <button class="btn" type="button" id="tick-shown">Tick all shown</button>
     <button class="btn" type="button" id="untick">Untick all</button>
+    <button class="btn" type="submit" formaction="{{ url_for('world.find_photo_teams') }}" formnovalidate title="A local model looks at the photos not looked at yet and names the teams in them">Find the teams in the photos</button>
     <button class="btn danger" type="submit" id="delete-ticked" onclick="return confirm('Delete the ' + document.querySelectorAll('.pick:checked').length + ' ticked pictures?')">Delete ticked</button>
   </div>
   <p class="note" style="margin:0 0 6px">Click a picture's subject to show only that subject's pictures. Shift-click a box to tick every box between it and the last one.</p>
   <div class="gallery lib">
   {% for item in images %}{% set i = item.image %}
-    <figure class="{{ '' if i.is_active else 'hidden' }}" data-kind="{{ i.kind }}" data-day="{{ i.created_at.strftime('%Y-%m-%d') if i.created_at else '' }}" data-text="{{ (item.label ~ ' ' ~ (i.caption or '') ~ ' ' ~ i.kind ~ ' ' ~ i.source)|lower }}">
+    <figure id="img-{{ i.id }}" class="{{ '' if i.is_active else 'hidden' }}" data-kind="{{ i.kind }}" data-day="{{ i.created_at.strftime('%Y-%m-%d') if i.created_at else '' }}" data-text="{{ (item.label ~ ' ' ~ item.teams ~ ' ' ~ (i.caption or '') ~ ' ' ~ i.kind ~ ' ' ~ i.source)|lower }}">
       <input class="pick" type="checkbox" name="image" value="{{ i.id }}">
       <a href="{{ i.url }}" target="_blank"><img src="{{ i.url }}" alt="" loading="lazy"></a>
       <figcaption><a href="#" class="subject" data-subject="{{ item.label }}"><b>{{ item.label }}</b></a> · {{ i.kind }} · {{ i.source }}{% if not i.is_active %} · hidden{% endif %}
-        {% if i.caption %}<br><span class="muted">{{ i.caption }}</span>{% endif %}
+        {% if i.caption %}<span class="muted cap" title="{{ i.caption }}">{{ i.caption }}</span>{% endif %}
+        {% if item.ref %}<div class="act teams-row"><span class="team-names{{ '' if item.teams else ' muted' }}{{ ' guess' if item.guess and item.teams }}" data-names="{{ item.teams }}"
+            title="{{ 'The model\'s guess: confirm it or change it' if item.guess and item.teams else '' }}">{{ item.teams or 'No particular team' }}</span>
+          {% if item.guess and item.teams %}<button class="btn confirm-teams" type="button" title="The guess is right">Right</button>{% endif %}
+          <button class="btn pick-teams" type="button" data-id="{{ i.id }}" data-ref="{{ item.ref }}"
+            data-url="{{ url_for('world.world_image_teams', image_id=i.id) }}" title="The teams this photo shows: a story about other teams will not use it">Teams</button></div>{% endif %}
         <div class="act"><span class="muted">#{{ i.id }}</span>
-          {% if i.is_active %}<button class="btn" type="submit" formaction="{{ url_for('world.hide_world_image', image_id=i.id) }}" formnovalidate name="back" value="{{ url_for('news.gallery') }}">Hide</button>{% endif %}</div>
+          {% if i.is_active %}<button class="btn" type="submit" formaction="{{ url_for('world.hide_world_image', image_id=i.id) }}" formnovalidate name="back" value="{{ url_for('news.gallery') }}#img-{{ i.id }}">Hide</button>
+          {% else %}<button class="btn" type="submit" formaction="{{ url_for('world.unhide_world_image', image_id=i.id) }}" formnovalidate name="back" value="{{ url_for('news.gallery') }}#img-{{ i.id }}">Unhide</button>{% endif %}</div>
       </figcaption></figure>
   {% else %}<p class="note">No pictures in the library yet. The Desk's "Draw competition pictures" fills it.</p>{% endfor %}
   </div>
@@ -54,7 +74,61 @@
   </div>
 </section>
 </form>
+<dialog id="team-picker">
+  <h3>Teams in photo <span id="tp-id"></span></h3>
+  <p class="note" style="margin:0">Tick the teams whose players you see. None ticked: any story of its subject may use it.</p>
+  <input type="search" id="tp-filter" placeholder="Filter the teams" style="width:100%;margin-top:10px">
+  <div class="chips" id="tp-chips"></div>
+  <div class="foot"><span class="muted" id="tp-count"></span>
+    <button class="btn" type="button" id="tp-none">None</button>
+    <button class="btn" type="button" id="tp-cancel">Cancel</button>
+    <button class="btn primary" type="button" id="tp-save">Save</button></div>
+</dialog>
+<script type="application/json" id="team-choices">{{ choices|tojson }}</script>
 <script>
+// The team picker: the teams a photo's subject may show (a match's two, a competition's, a club's opponents), ticked by a click
+(() => {
+  const dialog = document.getElementById('team-picker'), chips = document.getElementById('tp-chips'), filterBox = document.getElementById('tp-filter');
+  const choices = JSON.parse(document.getElementById('team-choices').textContent);
+  let button = null;
+  const ticked = () => [...chips.querySelectorAll('[aria-pressed="true"]')].map(c => c.textContent);
+  const tally = () => { const n = ticked().length; document.getElementById('tp-count').textContent = n ? `${n} ticked` : 'no particular team'; };
+  document.querySelectorAll('.pick-teams').forEach(b => b.onclick = () => {
+    button = b;
+    const names = b.closest('.act').querySelector('.team-names').dataset.names.split(', ').filter(Boolean);
+    const all = [...new Set([...names, ...(choices[b.dataset.ref] || [])])].sort();
+    chips.replaceChildren(...all.map(name => {
+      const chip = document.createElement('button');
+      chip.type = 'button'; chip.className = 'chip'; chip.textContent = name;
+      chip.setAttribute('aria-pressed', names.includes(name));
+      chip.onclick = () => { chip.setAttribute('aria-pressed', chip.getAttribute('aria-pressed') !== 'true'); tally(); };
+      return chip;
+    }));
+    document.getElementById('tp-id').textContent = '#' + b.dataset.id;
+    filterBox.value = ''; tally(); dialog.showModal(); filterBox.focus();
+  });
+  filterBox.oninput = () => { const q = filterBox.value.toLowerCase(); chips.querySelectorAll('.chip').forEach(c => c.style.display = c.textContent.toLowerCase().includes(q) ? '' : 'none'); };
+  document.getElementById('tp-none').onclick = () => { chips.querySelectorAll('.chip').forEach(c => c.setAttribute('aria-pressed', 'false')); tally(); };
+  document.getElementById('tp-cancel').onclick = () => dialog.close();
+  const save = async (teamsButton, names) => {
+    const form = new FormData();
+    form.append('teams-' + teamsButton.dataset.id, names.join(', '));
+    const response = await fetch(teamsButton.dataset.url, {method: 'POST', body: form, headers: {'X-Requested-With': 'picker'}});
+    if (!response.ok) { alert('The teams were not saved (' + response.status + ').'); return false; }
+    const saved = (await response.json()).teams.join(', '), row = teamsButton.closest('.act');
+    const label = row.querySelector('.team-names');
+    label.dataset.names = saved; label.textContent = saved || 'No particular team'; label.title = '';
+    label.classList.toggle('muted', !saved); label.classList.remove('guess');
+    row.querySelector('.confirm-teams')?.remove();
+    const figure = teamsButton.closest('figure'); figure.dataset.text = figure.dataset.text + ' ' + saved.toLowerCase();
+    return true;
+  };
+  document.getElementById('tp-save').onclick = async () => { if (await save(button, ticked())) dialog.close(); };
+  document.querySelectorAll('.confirm-teams').forEach(b => b.onclick = () => {
+    const row = b.closest('.act');
+    save(row.querySelector('.pick-teams'), row.querySelector('.team-names').dataset.names.split(', ').filter(Boolean));
+  });
+})();
 (() => {
   const figures = [...document.querySelectorAll('.gallery.lib figure')];
   const kind = document.getElementById('f-kind'), day = document.getElementById('f-day'), text = document.getElementById('f-text');

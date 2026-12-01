@@ -95,6 +95,12 @@ def face_url(uid: int | None) -> str | None:
     return url_for("world.face", uid=uid, v=int(path.stat().st_mtime)) if path else None
 
 
+def wide_face_url(uid: int | None) -> str | None:
+    """His wide photograph's address, for an article, while it is his current picture's."""
+    path = world_portraits.wide_picture_of(uid, picture_path(uid)) if uid else None
+    return url_for("world.wide_face", uid=uid, v=int(path.stat().st_mtime)) if path else None
+
+
 @world_bp.app_template_global()
 def crest_url(team: dict | None) -> str | None:
     if not team:
@@ -226,6 +232,14 @@ def money_filter(pounds: int | None) -> str:
 @world_bp.get("/faces/<int:uid>.png")
 def face(uid: int):
     path = picture_path(uid)
+    if path is None:
+        abort(404)
+    return send_file(path, conditional=True, max_age=3600)
+
+
+@world_bp.get("/faces/wide/<int:uid>")
+def wide_face(uid: int):
+    path = world_portraits.wide_picture_of(uid, picture_path(uid))
     if path is None:
         abort(404)
     return send_file(path, conditional=True, max_age=3600)
@@ -996,20 +1010,62 @@ _IMAGE_PAGES = {"person": "world.person", "club": "world.club", "competition": "
 @world_bp.post("/<any(person, club, competition):entity>/<int:uid>/images")
 def add_world_image(entity: str, uid: int):
     """One or many pictures of one kind (the file field takes several files at once), the caption on each."""
+    from app.services import photo_teams
+
     uploads = [upload for upload in request.files.getlist("image") if upload and upload.filename] or [None]
-    added, refused = 0, []
+    added, named, refused = 0, 0, []
     for upload in uploads:
         try:
-            world_images.add_image(f"{entity}:{uid}", request.form.get("kind", ""), upload, request.form.get("caption"))
+            image = world_images.add_image(f"{entity}:{uid}", request.form.get("kind", ""), upload, request.form.get("caption"))
             added += 1
+            named += bool(photo_teams.tag_upload(image, upload.filename if upload else None))  # "leeds-v-burnley.jpg"
         except world_images.ImageError as exc:
             refused.append(f"{upload.filename}: {exc}" if upload and len(uploads) > 1 else str(exc))
     if added:
-        flash("Picture added." if added == 1 else f"{added} pictures added.", "success")
+        flash(("Picture added." if added == 1 else f"{added} pictures added.")
+              + (f" The file name gave the teams of {named}." if named else ""), "success")
         _forget_pictures()
+        from flask import current_app
+
+        photo_teams.start(current_app._get_current_object())  # the teams in the new photos, by the local model
     for reason in refused:
         flash(f"No picture added: {reason}", "error")
     return redirect(url_for(_IMAGE_PAGES[entity], uid=uid))
+
+
+@world_bp.post("/images/<int:image_id>/teams")
+def world_image_teams(image_id: int):
+    """The teams a photo shows: a story about other teams does not use it."""
+    from app.services import photo_teams
+
+    image, unknown = world_images.set_teams(image_id, request.form.get(f"teams-{image_id}", ""))
+    if image is not None:  # set by hand: no longer the model's guess, and the model leaves it alone
+        photo_teams.confirm(image)
+        db.session.commit()
+    if request.headers.get("X-Requested-With") == "picker":  # the gallery's team picker: no page, no flash
+        if image is None:
+            abort(404)
+        return {"teams": [link.label for link in image.links if link.relation == world_images.SHOWS], "unknown": unknown}
+    if image is not None:
+        shown = [link.label for link in image.links if link.relation == world_images.SHOWS]
+        flash(f"Picture #{image_id} shows {', '.join(shown)}." if shown else f"Picture #{image_id} shows no particular team.", "success")
+    for name in unknown:
+        flash(f"No team called {name!r}: left out.", "error")
+    return redirect(request.form.get("back") or url_for("news.gallery"))
+
+
+@world_bp.post("/images/find-teams")
+def find_photo_teams():
+    """Look at every photo not looked at yet, in the background."""
+    from flask import current_app
+
+    from app.services import photo_teams
+
+    if photo_teams.start(current_app._get_current_object()):
+        flash(f"Looking for the teams in the photos with {photo_teams.model()}, in the background. Reload to see them.", "info")
+    else:
+        flash("The photos are being looked at already.", "info")
+    return redirect(url_for("news.gallery"))
 
 
 @world_bp.post("/images/<int:image_id>/hide")
@@ -1017,4 +1073,12 @@ def hide_world_image(image_id: int):
     world_images.hide_image(image_id)
     _forget_pictures()
     flash("Picture removed from the pages.", "success")
+    return redirect(request.form.get("back") or url_for("world.home"))
+
+
+@world_bp.post("/images/<int:image_id>/unhide")
+def unhide_world_image(image_id: int):
+    world_images.unhide_image(image_id)
+    _forget_pictures()
+    flash("Picture back on the pages.", "success")
     return redirect(request.form.get("back") or url_for("world.home"))

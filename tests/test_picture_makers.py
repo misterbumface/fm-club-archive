@@ -150,4 +150,4 @@ def test_a_portrait_comes_from_the_chosen_maker(monkeypatch):
     for name in ("openai", "wavespeed", "draw_things"):
         picture_makers.set_maker(name, commit=False)
         picture_makers.draw_portrait("a face", 1)
-    assert calls == [("openai", 1024, 1024), ("wavespeed", 1024, 1024), ("draw things",)]
+    assert calls == [("openai", 1344, 768), ("wavespeed", 1344, 768), ("draw things",)]  # drawn wide (28 Nov 2026)

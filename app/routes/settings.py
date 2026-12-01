@@ -53,6 +53,9 @@ def index():
     archive = read_archive_settings(ARCHIVE_DIR)
     saves = sorted((path.name for path in archive.games_dir.glob("*.fm")), key=str.casefold) if archive.games_dir.is_dir() else []
     dt_selected = picture_makers.draw_things_selected()
+    from app.services.article_pictures import drawing_online
+
+    dt_online = bool(dt_selected) or drawing_online()  # gRPC does not name the selected model: ask whether it answers
     return render_template(
         "settings/index.html",
         selected_model=get_deepseek_model(),
@@ -66,7 +69,7 @@ def index():
         dt_portrait=picture_makers.draw_things_portrait_model(), dt_edit=picture_makers.draw_things_edit_model(),
         dt_second_address=picture_makers.draw_things_second_address(), dt_on_second=picture_makers.draw_things_on_second(),
         dt_grpc=picture_makers.draw_things_grpc(),
-        dt_selected=dt_selected, dt_known=picture_makers.draw_things_known(dt_selected),
+        dt_selected=dt_selected, dt_online=dt_online, dt_known=picture_makers.draw_things_known(dt_selected),
         invoke_url=picture_makers.invoke_url(), invoke_create_model=picture_makers.invoke_create_model(),
         invoke_edit_model=picture_makers.invoke_edit_model(), invoke_models=picture_makers.invoke_models(),
         openai_image_model=picture_makers.openai_model(), openai_image_models=picture_makers.OPENAI_MODELS,

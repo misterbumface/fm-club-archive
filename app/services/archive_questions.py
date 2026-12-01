@@ -211,7 +211,7 @@ class Archive:
         if uid is None:
             return {"error": f"no player called {name}"}
         p = q._rows(self.c, "select name, birth_date, team_uid, reputation_world from people where fm_uid = :u", u=uid)[0]
-        season = self.w.season
+        season = self.w.played_season(p["team_uid"])  # in the summer, the season just ended (23 Nov 2026)
         rows = q._rows(self.c, "select team_uid, kind, league_uid, starts, substitute_appearances, goals, assists, rating_total, "
                                "rated_appearances from player_seasons where person_uid = :u and season_start = :s and kind > 0", u=uid, s=season)
         xg = {(r["team"], r["competition_uid"]): r for r in q._rows(  # by club and competition: a loan player has two clubs in one league
@@ -233,7 +233,7 @@ class Archive:
                                  "sum(goals) goals from player_seasons where person_uid = :u and kind = 1 group by team_uid order by first", u=uid)
         return {"player": p["name"], "age": q.age_on(p["birth_date"], self.until) if p["birth_date"] else None,
                 "club": self.w.name(p["team_uid"]), "position": position_words(q.main_positions(self.c, [uid]).get(uid)),
-                "this_season": this or "no games this season", "in_his_team": self._standing(uid, p["team_uid"]),
+                "season": self.w.season_name(season), "his_season": this or f"no games in {q.season_label(season)}", "in_his_team": self._standing(uid, p["team_uid"]),
                 "league_career": [f"{self.w.name(r['team_uid'])}, {q.season_label(r['first'])}"
                                   f"{' to ' + q.season_label(r['last']) if r['last'] != r['first'] else ''}: {r['games']} games, {r['goals']} goals"
                                   for r in career]}

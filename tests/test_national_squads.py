@@ -86,10 +86,15 @@ def test_it_is_the_finals_squad_only_when_no_game_was_played_with_it(small_world
     assert played.facts["next_game"].startswith("Copa América, 2064-06-13")
 
 
-def test_a_player_on_99_caps_in_the_squad_is_told_though_his_caps_are_filed_under_his_club(small_world):
+def test_a_player_on_99_caps_in_the_squad_is_told_from_the_games_own_caps(small_world):
+    """23 Nov 2026: the caps are the profile's own counters (fm_save.read_caps), not the season rows of type 4."""
+    from app.models import world as world_models
+
     with small_world.begin() as c:
         _setup(c)
-        c.exec_driver_sql(f"update player_seasons set starts = 90, substitute_appearances = 9 where person_uid = {VETERAN}")
+        c.execute(world_models.WorldSave.__table__.insert(), [{"id": 7, "file_name": "x.fm", "game_date": date(2064, 3, 1)}])
+        c.execute(world_models.WorldPlayerSnapshot.__table__.insert(), [{"person_uid": VETERAN, "save_id": 7, "height_cm": 180,
+                                                                         "weight_kg": 75, "attributes": {}, "caps": 99, "international_goals": 5}])
     comp = {"scope": "national_teams"}
     with small_world.connect() as c:
         assert _record_chance(_World(c, BEFORE, date(2064, 3, 15), ()), NATION, 77, comp) == "Old Hand would win his 100th cap"

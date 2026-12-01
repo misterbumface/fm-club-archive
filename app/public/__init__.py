@@ -30,10 +30,10 @@ SECTIONS = OrderedDict([
     ("results", ("Results", {"Results", "The round", "Upsets", "Derbies", "Champions", "Form", "Rising", "Fallen", "Check-in", "Finalists", "Third Place"})),
     ("international", ("International", {"International", "Tournament", "Tournament Stories", "Tournament Briefing", "Knockout Briefs"})),
     ("transfers", ("Transfers", {"Transfers", "Appointments"})),
-    ("analysis", ("Analysis", {"Tactics", "Numbers", "Records", "Selection", "Dressing room", "Injuries", "War of words", "Business"})),
+    ("analysis", ("Analysis", {"The inquest", "Tactics", "Numbers", "Records", "Selection", "Dressing room", "Injuries", "War of words", "Business"})),
     ("talent", ("Talent", {"Next generation", "Scouting", "Academy"})),
     ("history", ("History", {"Legends", "Dynasties", "Farewells", "Where are they now", "Awards", "Great finals", "On this day", "The Last Word"})),
-    ("features", ("Features", {"Away days", "Interviews", "Profiles", "Players"})),  # the Away Days column and the interviews (25 Oct 2026)
+    ("features", ("Features", {"Away days", "Interviews", "Profiles", "Players", "Columns"})),  # the pundits' columns (23 Nov 2026)  # the Away Days column and the interviews (25 Oct 2026)
 ])
 # Every paper section the editions make (editions.SECTIONS) has a site section, or it falls to the "news" bucket: the front
 # page's latest list only, no row and no page. tests/test_public.py checks the map stays complete.
@@ -150,6 +150,38 @@ def is_football(article) -> bool:
     return not kind or (kind in SEASON_NEWS and kind not in TRANSFER_KINDS | NUMBERS_KINDS)
 
 
+def _edition_days() -> list[date]:
+    """The days the published editions came out, oldest first; once a request."""
+    from flask import g
+
+    from app.models.world_soccer_issue import WorldSoccerIssue as Issue
+
+    if "edition_days" not in g:
+        g.edition_days = sorted(day for (day,) in db.session.query(Issue.publication_date).filter(Issue.status == "published").distinct())
+    return g.edition_days
+
+
+def story_day(article) -> date:
+    """The day a story is dated on the site: its own event's day (the match, the manager's exit), when that falls after the
+    edition before and not after its own edition; else its edition's day. 25 Nov 2026: "I played 2-3 games and all the news
+    stories came out on that day": one save brings the news of several days, and each story now keeps its own."""
+    published = article.issue.publication_date
+    try:
+        day = date.fromisoformat(str((article.lead or {}).get("date") or "")[:10])
+    except ValueError:
+        return published
+    days = _edition_days()
+    before = max((d for d in days if d < published), default=None)
+    return day if day <= published and (before is None or day > before) else published
+
+
+def _event_day(row) -> str:
+    """A story row's event day as story_day would show it, as text for sorting."""
+    before = max((d for d in _edition_days() if d < row.publication_date), default=None)
+    day = str(row.event_day or "")[:10]
+    return day if day and day <= str(row.publication_date) and (before is None or day > str(before)) else str(row.publication_date)
+
+
 def front_order(article, reach: dict) -> tuple:
     """The front page's order (4 Nov 2026: "football should lead the headlines, the rest is flavour"): newest day first, far
     stories only when nothing else is left, the big events, football before flavour, the bigger competition, then the
@@ -234,7 +266,8 @@ def stories(limit: int | None = None, section: str | None = None, among: set[int
 
     if among is not None and not among:
         return []
-    rows = (db.session.query(Article.id, Article.lead_key, Article.section, Article.prominence, Issue.publication_date).join(Issue)
+    rows = (db.session.query(Article.id, Article.lead_key, Article.section, Article.prominence, Issue.publication_date,
+                             db.func.json_extract(Article.lead, "$.date").label("event_day")).join(Issue)
             .filter(Issue.status == "published").order_by(Issue.publication_date.desc(), Article.sort_order).all())
     best: dict = {}
     for article in rows:
@@ -243,7 +276,8 @@ def stories(limit: int | None = None, section: str | None = None, among: set[int
         if kept is None or (article.publication_date == kept.publication_date
                             and PROMINENCE.get(article.prominence, 9) < PROMINENCE.get(kept.prominence, 9)):
             best[key] = article
-    found = sorted(best.values(), key=lambda a: (a.publication_date, -PROMINENCE.get(a.prominence, 9)), reverse=True)
+    # within an edition, the newest event first (a save brings several match days); the day as story_day keeps it
+    found = sorted(best.values(), key=lambda a: (a.publication_date, _event_day(a), -PROMINENCE.get(a.prominence, 9)), reverse=True)
     if section:
         european = european_articles() if section == "europe" else set()
         found = [a for a in found if in_section(a, section, european)]
@@ -266,18 +300,19 @@ def picture(article) -> str | None:
     if logo:
         return url_for("public.logo", entity_type=logo.group(1), fm_uid=int(logo.group(2)))
     refs = [link.world_ref for link in article.entity_links if link.world_ref]
+    clubs, sides = world_images.story_teams(refs)
     for ref in refs:
         found = [image for image in world_images.pictures(ref, ("photograph", "matchday", "stadium"))
-                 if image.is_active and (image.url or "").startswith("/static/")]
+                 if image.is_active and (image.url or "").startswith("/static/") and world_images.fits(image, clubs, sides)]
         if found:
             return found[article.id % len(found)].url  # they rotate by the story's number, as on the desk
     for ref in refs:
         kind, _, rest = ref.partition(":")
         uid = int(rest.split(":")[0]) if kind in ("person", "edition", "competition") and rest.split(":")[0].isdigit() else None
         if kind == "person" and uid and _face_path(uid):
-            return url_for("public.face", uid=uid)
+            return url_for("public.wide_face", uid=uid) if _wide_path(uid) else url_for("public.face", uid=uid)
         if kind in ("edition", "competition") and uid:
-            trophy = history.trophy(uid)
+            trophy = history.trophy(uid, lambda image: world_images.fits(image, clubs, sides))
             if trophy:
                 return trophy
     for ref in refs:
@@ -316,6 +351,13 @@ def _face_path(uid: int) -> Path | None:
         return picture_path(uid)
     except (OSError, ValueError):
         return None
+
+
+def _wide_path(uid: int) -> Path | None:
+    """His wide photograph for the articles, while it is his current picture's (world_portraits.wide_picture_of)."""
+    from app.services import world_portraits
+
+    return world_portraits.wide_picture_of(uid, _face_path(uid))
 
 
 def face_url(uid: int | None) -> str | None:
@@ -408,7 +450,7 @@ def _ticker_items() -> list[dict]:
 def site():
     return {"ticker": ticker, "site_name": SITE_NAME, "sections": [(key, name) for key, (name, _) in SECTIONS.items()], "picture": picture,
             "followed_teams": football.followed(), "picture_of": face_url, "slug": slug, "major_tournament": _major_tournament(),
-            "section_of": section_of, "section_name": section_name, "paragraphs": paragraphs}
+            "section_of": section_of, "section_name": section_name, "paragraphs": paragraphs, "story_day": story_day}
 
 
 # -- pages -------------------------------------------------------------------------------------------
@@ -423,7 +465,8 @@ def front():
         leagues = football.main_leagues(c)
         box = football.league_box(c, leagues[0]) if leagues else None
         results = football.top_results(c)
-        hub = football.tournament_hub(c)
+        hubs = football.tournament_hubs(c)
+    hub = hubs[0] if hubs else None
     top = sorted(everything, key=lambda a: front_order(a, reach))[:TOP_STORIES]
     shown = {a.id for a in top}
     rows = []
@@ -440,7 +483,7 @@ def front():
         if items:
             rows.append((key, section_name(key), items))
     latest = [a for a in everything if a.id not in shown][:8]
-    return render_template("public/front.html", top=top, rows=rows, latest=latest, box=box, results=results, hub=hub,
+    return render_template("public/front.html", top=top, rows=rows, latest=latest, box=box, results=results, hub=hub, hubs=hubs,
                            in_brief=in_brief, active=None)
 
 
@@ -780,6 +823,14 @@ def related_stories(article) -> list[dict]:
         before = other.section == "Coming up"
         found.append({"article": other, "label": "What we said before the game" if before else "The match report"})
     return found
+
+
+@public_bp.get("/faces/wide/<int:uid>.jpg")
+def wide_face(uid: int):
+    path = _wide_path(uid)
+    if path is None:
+        abort(404)
+    return send_file(path, conditional=True, max_age=3600)
 
 
 @public_bp.get("/faces/<int:uid>")

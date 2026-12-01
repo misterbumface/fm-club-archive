@@ -203,6 +203,42 @@ class Career:
     totals: Counter = field(default_factory=Counter)
 
 
+SEASON_CAPS = 15  # the most international games a season counts in the estimate
+
+
+def caps_of(connection: Connection, uids=None) -> dict[int, dict]:
+    """The game's own international totals by player (the profile's "19 caps / 11 goals"), the newest the archive has:
+    from his snapshots while he plays, from the retirement records once he has retired (24 Nov 2026). ``uids`` None: every
+    player who has any.
+
+    The season rows of type 4 are not caps (23 Nov 2026: Matt Allen's summed to 48 games and 25 goals): the same season
+    is filed under every club of the spell. A player the game kept no counters for (most who retired before its
+    retirement records begin) gets an estimate from them, marked ``approximate`` (the user, 24 Nov 2026: better an
+    approximate count than none): each season's largest line, at most SEASON_CAPS. On the 1,640 players with 10+ real
+    caps it is within 10% for 76% (the plain sum: 45%) and over 1.5 times for 51 (the plain sum: 222)."""
+    where = "" if uids is None else f" and {{col}} in ({','.join(str(int(u)) for u in uids) or '0'})"
+    fields = "caps, international_goals, u21_caps, u21_goals"
+    try:
+        rows = _rows(connection, f"select ps.person_uid, s.game_date day, {fields} from player_snapshots ps join saves s on s.id = ps.save_id "
+                                 f"where ps.caps is not null" + where.format(col="ps.person_uid"))
+    except Exception:  # noqa: BLE001 - an archive imported before the column
+        rows = []
+    try:
+        rows += _rows(connection, f"select person_uid, as_of day, {fields} from retired_caps where 1 = 1" + where.format(col="person_uid"))
+    except Exception:  # noqa: BLE001 - an archive imported before the table
+        pass
+    newest = {}
+    for r in sorted(rows, key=lambda r: str(r["day"])):  # the newest last, so it wins
+        newest[r["person_uid"]] = {k: r[k] for k in ("person_uid", "caps", "international_goals", "u21_caps", "u21_goals")}
+    for r in _rows(connection, f"select person_uid, sum(min(games, {SEASON_CAPS})) caps, sum(min(goals, games, {SEASON_CAPS})) international_goals "
+                               "from (select person_uid, season_start, max(starts + substitute_appearances) games, max(goals) goals "
+                               f"from player_seasons where kind = {INTERNATIONAL}" + where.format(col="person_uid") +
+                               " group by person_uid, season_start) group by person_uid"):
+        if r["person_uid"] not in newest and r["caps"]:
+            newest[r["person_uid"]] = {**r, "u21_caps": None, "u21_goals": None, "approximate": True}
+    return newest
+
+
 def player_career(connection: Connection, uid: int, honours: list[dict]) -> Career:
     won = defaultdict(list)
     for h in honours:
@@ -222,7 +258,7 @@ def player_career(connection: Connection, uid: int, honours: list[dict]) -> Care
                  pom=r["player_of_match"], rt=r["rating_total"], ra=r["rated_appearances"],
                  conceded=r["goals_conceded"], clean_sheets=r["clean_sheets"])
         if r["kind"] == INTERNATIONAL:
-            _add(row, national_apps=apps, national_goals=r["goals"])
+            continue  # not caps (23 Nov 2026): the game's own totals come from caps_of, below
         elif r["kind"] != FRIENDLY:
             _add(row, all_apps=apps, all_goals=r["goals"])
     career = Career()
@@ -231,8 +267,13 @@ def player_career(connection: Connection, uid: int, honours: list[dict]) -> Care
             continue
         row["rating"] = rating(row["rt"], row["ra"])
         career.rows.append(row)
-        for name in ("apps", "goals", "assists", "pom", "all_apps", "all_goals", "national_apps", "national_goals"):
+        for name in ("apps", "goals", "assists", "pom", "all_apps", "all_goals"):
             career.totals[name] += row[name]
+    found = caps_of(connection, [uid]).get(uid)
+    if found:
+        career.totals["national_apps"], career.totals["national_goals"] = found["caps"], found["international_goals"]
+        career.totals["u21_apps"], career.totals["u21_goals"] = found["u21_caps"], found["u21_goals"]
+        career.totals["caps_approximate"] = int(bool(found.get("approximate")))
     return career
 
 
@@ -429,10 +470,14 @@ def youth_only(connection: Connection, team_uid: int, season: int, uids) -> set[
     """The players on a club's books who played this season only for its youth teams (the U21s, the U18s): the first
     team's squad lines leave them out (Verlhac, Rodríguez and Spyrou are not Chelsea's strikers, 31 Oct 2026)."""
     marks = ",".join(str(int(uid)) for uid in uids) or "0"
-    return {r["person_uid"] for r in _rows(connection, "select distinct g.person_uid from player_games g join teams t on t.fm_uid = g.team_uid "
-                                                       "where t.age_limit is not null and t.club_uid = (select club_uid from teams where fm_uid = :t) "
-                                                       f"and g.played_on >= :s and g.person_uid in ({marks}) and coalesce(g.minutes, 0) > 0",
-                                           t=team_uid, s=f"{season}-07-01")}
+    played = "select distinct g.person_uid from player_games g join teams t on t.fm_uid = g.team_uid where {team} " \
+             f"and g.played_on >= :s and g.person_uid in ({marks}) and coalesce(g.minutes, 0) > 0"
+    youth = {r["person_uid"] for r in _rows(connection, played.format(team="t.age_limit is not null and t.club_uid = "
+                                                                             "(select club_uid from teams where fm_uid = :t)"), t=team_uid, s=f"{season}-07-01")}
+    if not youth:
+        return youth
+    # one who also played for the first team is not a youth player (Ramadan: one U21 game, 16 for Chelsea, 22 Nov 2026)
+    return youth - {r["person_uid"] for r in _rows(connection, played.format(team="g.team_uid = :t"), t=team_uid, s=f"{season}-07-01")}
 
 
 def season_overview(connection: Connection, team_uid: int, season: int, data: dict) -> dict:
@@ -1351,9 +1396,21 @@ def round_names(stages: list[list[dict]]) -> list[dict]:
     if rounds:  # an unfinished edition counts back from its last round
         while expected < len(_sides(rounds[-1]["games"])):
             expected *= 2
+    unfinished = None
+    if len(rounds) >= 2:  # 22 Nov 2026 (Euro 2064): Spain v Romania, the first quarter-final drawn, was called "the final" because
+        # it was the only game of its stage yet. A stage of fewer ties than half the knockout round before it is that
+        # round's successor, only partly drawn: count back from the round before's half.
+        before = _sides(rounds[-2]["games"])
+        clean = len(before) >= 4 and len(before) & (len(before) - 1) == 0  # a bracket: 4, 8, 16... sides
+        if clean and len(rounds[-2]["first"]) * 2 == len(before) and len(before) // 2 > expected:
+            expected, unfinished = len(before) // 2, rounds[-1]
     for r in reversed(rounds):
         sides, first = _sides(r["games"]), r["first"]
         knockout = len(first) * 2 == len(sides)
+        if r is unfinished and knockout:
+            r["name"] = KNOCKOUT_NAMES.get(expected, f"Last {expected}")
+            expected *= 2
+            continue
         if chain and expected == 4 and len(first) == 1:
             r["name"] = "Third-place play-off"
             continue

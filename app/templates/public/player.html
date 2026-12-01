@@ -43,10 +43,11 @@
   </section>
   <section>
     {% if page.career %}<div class="row-title"><h2>Career</h2><span style="color:var(--muted);font-size:13px">league · all competitions</span></div>
-    <table class="career"><tr><th>Season</th><th>Club</th><th>Games</th><th>Goals</th><th>Rating</th><th>All</th><th>Country</th></tr>
+    {% if page.totals.national_apps or page.totals.u21_apps %}<p style="margin:0 0 8px">For his country: <b>{{ 'about ' if page.totals.caps_approximate }}{{ page.totals.national_apps or 0 }}</b> caps, <b>{{ page.totals.national_goals or 0 }}</b> goals{% if page.totals.u21_apps %} · Under-21: {{ page.totals.u21_apps }} caps, {{ page.totals.u21_goals }} goals{% endif %}</p>{% endif %}
+    <table class="career"><tr><th>Season</th><th>Club</th><th>Games</th><th>Goals</th><th>Rating</th><th>All</th></tr>
       {% for r in page.career %}<tr><td>{{ r.label }}</td><td><a href="{{ club_url(r.team_uid, r.team) }}">{{ r.team.name or '' }}</a></td>
-        <td>{{ r.apps }}</td><td>{{ r.goals }}</td><td>{{ '%.2f' % r.rating if r.rating else '' }}</td><td>{{ r.all_apps }} / {{ r.all_goals }}</td><td>{{ (r.national_apps ~ ' / ' ~ r.national_goals) if r.national_apps else '' }}</td></tr>{% endfor %}
-      <tr><td colspan="2"><b>Total</b></td><td><b>{{ page.totals.apps }}</b></td><td><b>{{ page.totals.goals }}</b></td><td></td><td><b>{{ page.totals.all_apps }} / {{ page.totals.all_goals }}</b></td><td><b>{{ (page.totals.national_apps ~ ' / ' ~ page.totals.national_goals) if page.totals.national_apps else '' }}</b></td></tr></table>{% endif %}
+        <td>{{ r.apps }}</td><td>{{ r.goals }}</td><td>{{ '%.2f' % r.rating if r.rating else '' }}</td><td>{{ r.all_apps }} / {{ r.all_goals }}</td></tr>{% endfor %}
+      <tr><td colspan="2"><b>Total</b></td><td><b>{{ page.totals.apps }}</b></td><td><b>{{ page.totals.goals }}</b></td><td></td><td><b>{{ page.totals.all_apps }} / {{ page.totals.all_goals }}</b></td></tr></table>{% endif %}
   </section>
 </div>
 {% endblock %}

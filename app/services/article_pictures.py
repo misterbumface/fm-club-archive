@@ -304,6 +304,22 @@ TOURNAMENT_SCENES = (
     "a {team} striker in the {team} home kit rising above a {rival} defender in the {rival} away kit to head the ball in "
     "the penalty box, both off the ground. The {rival} goalkeeper is standing in goal, facing them",
 )
+# A tournament's pictures of no team (22 Nov 2026): a match story takes only a photo of its own two sides or of no side
+# (photo_teams), so Peru v Chile got the trophy every time. No player and no fan close enough to wear a colour: a scene that
+# names nobody but shows players gave players of every colour together (19 Nov 2026).
+NEUTRAL_SCENES = (
+    "a football lying in the back of the net, the net bulging, the goalposts and a stadium of floodlights blurred beyond, nobody in sight",
+    "a huge modern stadium seen from outside at dusk, its lights on, flags on tall poles in front, the crowds too small and far away to make out",
+    "an empty pitch on the morning of a tournament game, a groundsman painting the white lines, the empty stands rising all round",
+    "a match ball on the centre spot before kick-off, seen close to the grass, the empty pitch and a full stadium blurred behind",
+    "the floodlights of a big stadium against a deep blue evening sky, seen from high in the top tier, the pitch far below",
+    "rows of empty seats in a big stadium after a game, a lost scarf on one seat, the pitch beyond under the floodlights",
+    "a press box high in a big stadium, laptops, microphones and notebooks on the desk, the pitch far below under floodlights",
+    "the empty dugouts at pitch level before a game, the seats in a row under a perspex roof, the pitch and the stands beyond",
+)
+TOURNAMENT_NEUTRAL = 6  # a tournament's pool keeps at least this many pictures of no team
+
+
 # A club's generic pictures: any week's story about the club can carry one
 CLUB_SCENES = (
     "the outside of the {team} stadium in {country} on a matchday morning, turnstiles, {team} fans in {team} shirts arriving, a programme seller",
@@ -393,14 +409,17 @@ def _scenes_in(ref: str) -> set[str]:
 
 
 def competition_prompt(name: str, scope: str | None, rng: random.Random, nation: str | None = None, reputation: int | None = None,
-                       used: set[str] = frozenset(), teams: dict | None = None) -> tuple[str, str]:
+                       used: set[str] = frozenset(), teams: dict | None = None, neutral: bool = False) -> tuple[str, str]:
     """A scene for a competition's pool picture and its prompt. The competition's name stays out (a name invites lettering
     and invented logos; its kind sets the mood); its teams go in (``teams``: team, rival, country, from pool_teams), so
     every player and fan belongs to a named side. The country and the size of the ground go in, so an Irish league looks
     Irish and small. A major tournament's finals have scenes of their own. ``used``: the pool's scenes, left out while
     others remain."""
     finals = is_finals(name, scope)
-    scene = fill(_fresh(TOURNAMENT_SCENES if finals else NATIONAL_SCENES if scope == "national_teams" else COMPETITION_SCENES, used, rng), teams)
+    if neutral:  # a picture of no team (NEUTRAL_SCENES): nobody's name in it
+        scene = _fresh(NEUTRAL_SCENES, used, rng)
+    else:
+        scene = fill(_fresh(TOURNAMENT_SCENES if finals else NATIONAL_SCENES if scope == "national_teams" else COMPETITION_SCENES, used, rng), teams)
     mood = MOODS["tournament"] if finals else MOODS.get(scope or "", "")
     if nation and not finals and scope != "continental":
         mood = f"{mood} In {nation}: the look of football there, its grounds, fans, light and weather.".strip()
@@ -418,9 +437,12 @@ def club_prompt(name: str, rng: random.Random, used: set[str] = frozenset(), tea
                    f"A football club's week. {_STYLE}").replace("  ", " ")
 
 
-def pool_teams(connection, rng: random.Random, competition_uid: int | None = None, team_uid: int | None = None) -> dict:
-    """The teams for one pool picture: a competition's club (the bigger ones more often) and another of its clubs as the
-    rival; or the given team and one of its recent opponents. The country is the team's nation."""
+def pool_teams(connection, rng: random.Random, competition_uid: int | None = None, team_uid: int | None = None,
+               fewest: dict[int, int] | None = None) -> dict:
+    """The teams for one pool picture: a competition's club and another of its clubs as the rival; or the given team and
+    one of its recent opponents. The country is the team's nation. With ``fewest`` (team uid -> its pictures in the pool)
+    the competition's club is one with the fewest pictures, so every club gets one before any gets two (22 Nov 2026);
+    without it the bigger clubs come up more often."""
     from app.services import world_queries as q
 
     def nation_of(row) -> str | None:
@@ -433,8 +455,15 @@ def pool_teams(connection, rng: random.Random, competition_uid: int | None = Non
         clubs = q.league_clubs(connection, competition_uid)
         if not clubs:
             return {}
-        team = rng.choices(clubs, weights=[max(1, (c.get("reputation") or 0)) for c in clubs])[0]
+        if fewest is not None:
+            least = min(fewest.get(c["fm_uid"], 0) for c in clubs)
+            team = rng.choice([c for c in clubs if fewest.get(c["fm_uid"], 0) == least])
+        else:
+            team = rng.choices(clubs, weights=[max(1, (c.get("reputation") or 0)) for c in clubs])[0]
         others = [c for c in clubs if c["fm_uid"] != team["fm_uid"]]
+        if others and fewest is not None:  # the opponent too: every club is in a picture before any is in two more
+            least = min(fewest.get(c["fm_uid"], 0) for c in others)
+            others = [c for c in others if fewest.get(c["fm_uid"], 0) == least]
         rival = rng.choice(others) if others else None
     else:
         team = q._one(connection, "select fm_uid, name, nation_uid, club_uid from teams where fm_uid = :t", t=team_uid)
@@ -445,7 +474,8 @@ def pool_teams(connection, rng: random.Random, competition_uid: int | None = Non
                          "(case when f.home_uid = :t then f.away_uid else f.home_uid end) where (f.home_uid = :t or f.away_uid = :t) "
                          "order by f.date desc limit 20", t=team_uid)
         rival = rng.choice(rivals) if rivals else None
-    return {"team": team["name"], "rival": rival["name"] if rival else None, "country": nation_of(team)}
+    return {"team": team["name"], "rival": rival["name"] if rival else None, "country": nation_of(team),
+            "uids": {team["name"]: team["fm_uid"], **({rival["name"]: rival["fm_uid"]} if rival and "fm_uid" in rival else {})}}
 
 
 def first_team(connection, club_uid: int, nation: bool = False) -> int | None:
@@ -574,12 +604,26 @@ def tournaments_in_play() -> list[int]:
         return [t["uid"] for t in football.major_tournaments(connection)]
 
 
+def team_counts(competition_uid: int) -> dict[int, int]:
+    """Each team's pictures in a competition's pool (the teams its photos show)."""
+    from app.services import world_images
+
+    counts: dict[int, int] = {}
+    for image in world_images.pictures(f"competition:{competition_uid}", POOL_KINDS):
+        if image.is_active:
+            for uid in world_images.teams_shown(image):
+                counts[uid] = counts.get(uid, 0) + 1
+    return counts
+
+
 def draw_competition_pictures(competition_uid: int, count: int, progress=log.info) -> int:
-    """Draw ``count`` pictures for a competition's pool and keep them in the image library; those it has already count."""
+    """Draw ``count`` new pictures for a competition's pool and keep them in the image library. Each shows the club with
+    the fewest pictures in the pool (the photos uploaded and tagged count), so the clubs take turns. A tournament's finals
+    first get the pictures of no team they lack (TOURNAMENT_NEUTRAL), out of the ``count``."""
     from PIL import Image
 
     from app.models import world as world_models
-    from app.services import world_images
+    from app.services import photo_teams, world_images
     from app.services import world_queries as q
 
     with db.engines[world_models.BIND].connect() as connection:
@@ -588,27 +632,52 @@ def draw_competition_pictures(competition_uid: int, count: int, progress=log.inf
     name = comp.get("name") or f"competition {competition_uid}"
     nation_name = nation["name"] if nation else None
     have = len(world_images.pictures(f"competition:{competition_uid}", POOL_KINDS))
+    neutral_missing = 0
+    if is_finals(name, comp.get("scope")):  # a tournament keeps pictures of no team in its pool
+        neutral_have = sum(1 for scene in _scenes_in(f"competition:{competition_uid}") if _template_of(scene, NEUTRAL_SCENES))
+        neutral_missing = min(count, max(0, TOURNAMENT_NEUTRAL - neutral_have))
+    progress(f"{name}: has {have} pictures, draws {count} more" + (f" ({neutral_missing} of no team)" if neutral_missing else ""))
     made = 0
-    for number in range(have, count):
+    for number in range(count):
         seed = random.randrange(2_000_000_000)
         rng = random.Random(seed)
+        neutral = made < neutral_missing
         with db.engines[world_models.BIND].connect() as connection:
-            teams = pool_teams(connection, rng, competition_uid=competition_uid)
+            teams = None if neutral else pool_teams(connection, rng, competition_uid=competition_uid, fewest=team_counts(competition_uid))
         scene, prompt = competition_prompt(name, comp.get("scope"), rng, nation_name, comp.get("reputation"),
-                                           used=_scenes_in(f"competition:{competition_uid}"), teams=teams)
+                                           used=_scenes_in(f"competition:{competition_uid}"), teams=teams, neutral=neutral)
         png = _draw(prompt, seed)
         image = Image.open(io.BytesIO(png)).convert("RGB")
         image = image.resize((SAVED_WIDTH, round(image.height * SAVED_WIDTH / image.width)), Image.LANCZOS)
         out = io.BytesIO()
         image.save(out, format="JPEG", quality=86, optimize=True)
-        world_images.add_generated_image(f"competition:{competition_uid}", "photograph", out.getvalue(), caption=f"{name}: {scene}", extension="jpg")
+        saved = world_images.add_generated_image(f"competition:{competition_uid}", "photograph", out.getvalue(), caption=f"{name}: {scene}", extension="jpg")
+        shown = photo_teams.from_caption(scene, (teams or {}).get("uids") or {})  # the teams the scene names, at once:
+        if shown:  # the next picture's club is chosen from the counts with this one in
+            world_images.set_teams(saved.id, ", ".join(shown), uids=teams["uids"])
+        photo_teams._mark(saved)
+        db.session.commit()
         made += 1
-        progress(f"{name}: picture {number + 1} of {count}")
+        progress(f"{name}: picture {number + 1} of {count}" + (f", {', '.join(shown)}" if shown else ", no particular team"))
     return made
 
 
-def draw_competition_pools(count: int, progress=log.info) -> int:
-    """Pools for the competitions in the news, when the picture maker can draw."""
+def competition_choices() -> list[dict]:
+    """The competitions the Desk offers to draw for: those in the news and the tournaments in play, with their pools' sizes."""
+    from app.models import world as world_models
+    from app.services import world_images
+    from app.services import world_queries as q
+
+    uids = list(dict.fromkeys(tournaments_in_play() + competitions_in_the_news()))
+    with db.engines[world_models.BIND].connect() as connection:
+        names = {uid: (q.competition(connection, uid) or {}).get("name") for uid in uids}
+    return [{"uid": uid, "name": names[uid] or f"competition {uid}",
+             "have": len(world_images.pictures(f"competition:{uid}", POOL_KINDS))} for uid in uids]
+
+
+def draw_competition_pools(count: int, progress=log.info, competition_uid: int | None = None) -> int:
+    """``count`` new pictures for one competition, or for each competition in the news and tournament in play, when the
+    picture maker can draw."""
     from app.services import picture_makers
 
     ready, why = picture_makers.online()
@@ -616,12 +685,9 @@ def draw_competition_pools(count: int, progress=log.info) -> int:
         progress(f"{why}: no pictures this time")
         return 0
     made = 0
-    wanted = {uid: count for uid in competitions_in_the_news()}
-    for uid in tournaments_in_play():  # a tournament in play gets its bigger pool, in the news or not
-        wanted[uid] = max(wanted.get(uid, 0), TOURNAMENT_POOL)
-    for uid, n in wanted.items():
+    for uid in [competition_uid] if competition_uid else list(dict.fromkeys(tournaments_in_play() + competitions_in_the_news())):
         try:
-            made += draw_competition_pictures(uid, n, progress)
+            made += draw_competition_pictures(uid, count, progress)
         except picture_makers.PictureError as exc:
             progress(f"No picture for competition {uid}: {exc}")
     return made
@@ -632,10 +698,12 @@ def pool_picture(article: WorldSoccerArticle) -> str | None:
     from app.services import world_images
 
     links = [(link.entity_type, link.entity_id) for link in article.entity_links if link.entity_type in ("club", "competition")]
+    clubs, sides = world_images.story_teams([link.world_ref for link in article.entity_links if link.world_ref])
     for entity in ("club", "competition"):
         for kind, uid in links:
             if kind == entity:
-                pool = [image for image in world_images.pictures(f"{entity}:{uid}", POOL_KINDS) if image.is_active]
+                pool = [image for image in world_images.pictures(f"{entity}:{uid}", POOL_KINDS)
+                        if image.is_active and world_images.fits(image, clubs, sides)]
                 if pool:
                     return pool[article.id % len(pool)].url
     return None

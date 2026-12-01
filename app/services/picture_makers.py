@@ -116,8 +116,12 @@ def draw_things_on_second() -> bool:
 
 
 def draw_things_url() -> str:
-    """The Draw Things server the pictures are drawn on: this Mac, or the second address when it is chosen on the Settings page."""
-    return draw_things_second_address() if draw_things_on_second() else world_portraits.DRAW_THINGS_URL
+    """The Draw Things server the pictures are drawn on: this Mac, or the second address when it is chosen on the Settings page.
+    This Mac's address depends on the API: gRPC listens on its own port with TLS (22 Nov 2026: "This Mac" with gRPC asked
+    the HTTP port, which Draw Things does not open in gRPC mode, so it was "not answering")."""
+    if draw_things_on_second():
+        return draw_things_second_address()
+    return world_portraits.DRAW_THINGS_GRPC_URL if draw_things_grpc() else world_portraits.DRAW_THINGS_URL
 
 
 def draw_things_grpc() -> bool:
@@ -224,13 +228,14 @@ def invoke_models() -> dict[str, list[str]]:
 def draw_portrait(prompt: str, seed: int) -> bytes:
     """A portrait from the chosen maker; Draw Things draws it with its own portrait model. OpenAI and WaveSpeed draw them
     too (31 Oct 2026: with OpenAI chosen, "New picture" still asked Draw Things)."""
+    width, height = world_portraits.PORTRAIT_WIDTH, world_portraits.PORTRAIT_HEIGHT  # wide: save_portrait cuts the square
     if maker() == "invoke":
-        return invoke_draw(prompt, seed, 1024, 1024)
+        return invoke_draw(prompt, seed, width, height)
     if maker() == "openai":
-        return openai_draw(prompt, 1024, 1024)
+        return openai_draw(prompt, width, height)
     if maker() == "wavespeed":
-        return wavespeed_draw(prompt, seed, 1024, 1024)
-    return world_portraits.draw(prompt, seed=seed, model=draw_things_portrait_model())
+        return wavespeed_draw(prompt, seed, width, height)
+    return world_portraits.draw(prompt, seed=seed, width=width, height=height, model=draw_things_portrait_model())
 
 
 def invoke_draw(prompt: str, seed: int, width: int, height: int) -> bytes:

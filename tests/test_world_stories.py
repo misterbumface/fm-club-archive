@@ -114,7 +114,7 @@ def test_the_check_refuses_a_draw_told_as_a_win_or_a_defeat():
 def test_the_check_refuses_grounds_and_play_a_match_notebook_does_not_have():
     notebook = {"home": "Hertha Berlin", "home_form_before": [], "match_report": None, "stadium": "Anfield Stadium"}
     faults = story_writer.text_faults("At Anfield Stadium, then the Olympiastadion: a red card, but they booked their place.", notebook)
-    assert faults == ["the ground 'Olympiastadion'", "'red card': the notebook has no match report, so tell nothing of the play beyond the goals"]
+    assert faults == ["the ground 'Olympiastadion'", "'red card': the notebook has no match report, so it does not know this"]
     assert story_writer.text_faults("A red card.", notebook | {"match_report": {"sent_off": ["X"]}}) == []
 
 

@@ -53,6 +53,8 @@ DRAMA_RULE = (
 
 
 ARTICLE_RULES = (
+    "The notebook is the spreadsheet of this world and the story is the meat on it (the user, 23 Nov 2026): you may add "
+    "moments, colour, atmosphere, quotes and details of play as long as nothing contradicts the notebook. "
     "The hard facts must come from the notebook and nothing may contradict it: every name, date, number, club, score, "
     "result, scorer, competition, fee and move. Do not invent goals, assists, injuries, transfers, line-ups or tactics, "
     "and do not name stadiums, managers, chairmen, cities or other people and places that are not in the notebook. Name a "
@@ -71,7 +73,9 @@ ARTICLE_RULES = (
     "at press conferences (in_the_press) is given as the game's headlines and tones: use their spirit in your own words. "
     "A player is injured, suspended or missing only when the notebook says so; a man absent from an expected line-up is "
     "simply not expected to start, and the reason is not known. A player is the leading scorer only when the notebook "
-    "names him so. "
+    "names him so. Write as a real newspaper in this world: never mention an archive, a database, a save, a model, "
+    "a rating out of 200 or any other workings behind the facts; a squad's strength is said as a pundit would ('on "
+    "paper', 'the stronger squad'). "
     "A continental game is not a league game: the clubs' own leagues (home_in_their_own_league, away_in_their_own_league) "
     "may be told as background, their form there, but the game counts in none of them, changes no league table and widens "
     "no gap, and the piece leads with this game and its own competition. "
@@ -81,7 +85,8 @@ ARTICLE_RULES = (
     "When the notebook gives how_the_goals_went_in, a goal's kind of shot (a header, a volley, a drive, a shot with the "
     "foot), its height and whether it went through the middle or near a post come from it alone, in a paper's words ('headed "
     "in from close range' only when it is a header); never call a header a shot or a shot a header, never give a distance "
-    "in yards or metres, and never invent the build-up (a cross, a free kick, a corner) it does not give. "
+    "in yards or metres. The build-up is not known: you may give one that fits the shot (a header from a cross), never one "
+    "that contradicts it. "
     "Morale, happiness, fitness and character are told in words, the way a club or a newspaper would put them; never as a "
     "score or a scale (no 'seven out of twenty'), which belongs to the game's screens, not to the world. "
 ) + _CRAFT
@@ -137,8 +142,9 @@ MATCH_SUMMARY_PROMPT = (
     "and its group or league-phase place before the day, who was "
     "expected to win and whether this was as expected, an upset, a giant-killing or a rout (expectation), each side's "
     "form and league position before the day, and what the winner meets next when the notebook gives next_round (with "
-    "the aggregate of a second leg). Describe no incident of the play beyond the goals: no cards, saves, misses, "
-    "woodwork, possession, headers, how a goal was made, or the Player of the Match. Do not state records, tallies or "
+    "the aggregate of a second leg). You may add moments of the play (a save, a miss, the woodwork, how a goal was made) as "
+    "long as they fit the goals, their minutes and the result; but no Player of the Match and no missed penalty, "
+    "which the game records and this match's record lacks, and no red card beyond the notebook's sent_off.  Do not state records, tallies or "
     "runs the notebook does not give. " + _RULES
 )
 
@@ -146,9 +152,11 @@ _YEAR = re.compile(r"\b(1[89]\d\d|2[01]\d\d)\b")
 _SEASON = re.compile(r"\b(\d{4})/(\d{2})\b")
 _GROUND = re.compile(r"\b(?:[A-Z][\w'.-]+ ){0,3}(?:Stadium|Stadion|Arena|Ground|Park|Road|Lane|Bridge)\b|\b[A-Z]\w+stadion\b")
 # Things only the game's match report knows: without one, a text that tells them invents them.
-_PLAY = re.compile(r"\b(red card|sent off|sending-off|second yellow|second bookable|woodwork|hit the (?:post|bar|crossbar)"
-                   r"|Player of the Match|possession|clear-cut|penalty appeal|missed penalty|saved a penalty|header|headed|tackle"
-                   r"|\d+ yards|corner|free-kick|free kick|cross|crossed|goalkeeper|keeper|save|saved|captain|shot|volley)\b", re.IGNORECASE)
+# 23 Nov 2026 (the user: meat may be added as long as it does not contradict the numbers): only what the game records and
+# this match's record lacks; saves, shots, headers and crosses are the writer's meat
+_SENT_OFF = re.compile(r"red card|sent off|sending-off|second yellow|second bookable", re.IGNORECASE)
+_PLAY = re.compile(r"\b(red card|sent off|sending-off|second yellow|second bookable|Player of the Match|missed penalty|saved a penalty"
+                   r"|possession)\b", re.IGNORECASE)
 _SCORE = re.compile(r"(?<![\d/–-])(\d{1,2})\s?[-–]\s?(\d{1,2})(?![\d/–-])")
 # A level score told as a win or a defeat ("beaten 1-1 at home"): the word and the score at most four words apart.
 _WIN_OR_LOSS = (r"beat|beaten|beating|lost|lose|loses|losing|loss|defeat|defeated|defeats|won|win|wins|winning|victory|"
@@ -205,6 +213,17 @@ _STOCK = re.compile(r"\b(" + "|".join(re.escape(p) for p in sorted(STOCK_PHRASES
 STYLE_FAULT = "the stock phrase"
 
 
+# The workings behind the paper (22 Nov 2026: "their best eleven rates 169 of 200 ... by the reckoning of the squads. This
+# is breaking the 4th wall"): a real paper has no squad ratings out of 200, no archive, no model.
+_WORKINGS = re.compile(r"\b(\d{2,3}(?:\.\d)? (?:out )?of 200|(?:the|its|our|this) archive(?:'s)?|reckoning of the squads|"
+                       r"firepower|strength model|the save file|in the save|football manager)\b", re.I)
+
+
+def workings(text: str) -> list[str]:
+    return [f"'{m}': a real newspaper has no ratings out of 200, archive, model or save; say it as a pundit would ('on paper', "
+            "'the stronger squad')" for m in dict.fromkeys(m.group(0) for m in _WORKINGS.finditer(text))]
+
+
 def stock_phrases(text: str) -> list[str]:
     found = dict.fromkeys(m.group(1).lower() for m in _STOCK.finditer(text))
     return [f"{STYLE_FAULT} '{phrase}': say what you mean in concrete words of your own" for phrase in found]
@@ -236,6 +255,46 @@ def _count(word: str) -> int:
     return _TENS[tens] + (_UNITS.index(unit) if unit else 0)
 
 
+# A player's line in the facts: "Matt Allen (Chelsea, England): 5 games, 342 minutes, 4 goals", "Rocchi: 23 games, 3 goals"
+_PLAYER_LINE = re.compile(r"((?:[A-ZÀ-Ý][\w'’\-]+ ?){1,3})(?: \([^)]*\))?: (\d+) (?:league )?games?\b([^\"\]]*)")
+_OTHER_SCOPE = re.compile(r"\b(seasons?|league|career|in all|club|20\d\d/\d\d)\b", re.IGNORECASE)
+_TOTALS = re.compile(r"\b(tournament|so far|this summer|this season|in total|all told|altogether|campaign)\b", re.IGNORECASE)
+_LINE_GOALS = re.compile(r"\b(\d+|no) goals?\b")
+_PLAYER_COUNT = re.compile(r"\b" + _COUNT_WORD + r"\s+(goals?|games?)\b", re.IGNORECASE)
+
+
+def player_count_faults(text: str, facts: str) -> list[str]:
+    """A known player's games or goals told otherwise than his own line in the facts (23 Nov 2026: "Allen has six games, five
+    goals" where his line said 5 games, 4 goals; the count check passed because 5 and 4 were elsewhere in the notebook)."""
+    lines: dict[str, dict[str, int]] = {}
+    for m in _PLAYER_LINE.finditer(facts):
+        name = m.group(1).strip()
+        found = {"game": int(m.group(2))}
+        goals = _LINE_GOALS.search(m.group(3))
+        if goals:
+            found["goal"] = 0 if goals.group(1) == "no" else int(goals.group(1))
+        lines.setdefault(name.split()[-1], found)
+    faults = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        named = [(sentence.find(surname), surname) for surname in lines if re.search(rf"\b{re.escape(surname)}\b", sentence)]
+        if len(named) != 1:  # one known player in the sentence, or the numbers cannot be pinned on one man
+            continue
+        surname = named[0][1]
+        if _OTHER_SCOPE.search(sentence):  # a club season or a career ("13 league goals in 23 games this season"): another count
+            continue
+        at = re.search(rf"\b{re.escape(surname)}\b", sentence).end()
+        counts = [m for m in _PLAYER_COUNT.finditer(sentence) if at <= m.start() <= at + 60]  # his own count follows his name
+        totals = any(m.group(2).lower().startswith("game") for m in counts) or _TOTALS.search(sentence)
+        if not totals:  # "Allen scored two goals in the semi-final" is one game, not his total
+            continue
+        for m in counts:
+            kind = m.group(2).lower().rstrip("s")
+            told, known = _count(m.group(1)), lines[surname].get(kind)
+            if known is not None and told != known:
+                faults.append(f"'{m.group(0)}' for {surname}: his line in the notebook says {known} {kind}{'s' if known != 1 else ''}")
+    return faults
+
+
 def number_faults(text: str, facts: str) -> list[str]:
     """Large figures the notebook does not hold, and runs of titles it does not count ("forty in a row" where it says 41).
     A run is checked only where the notebook counts runs (a club's history)."""
@@ -260,6 +319,8 @@ _ABSENT_KEYS = ("injur", "suspend", "ban", "out", "fitness", "missing", "absent"
 _TOP_SCORER_RE = re.compile(r"((?:[A-ZÀ-Ý][\w'’\-]+\s?){1,3}),?\s(?:[a-z'’\-]+\s){0,6}(leading|top) scorer|"
                             r"\b(leading|top) scorer[^.;,]{0,30}?((?:[A-ZÀ-Ý][\w'’\-]+\s?){1,3})")
 _TOP_SCORER_KEYS = ("scorer", "goals", "scoring")
+_NOT_NAMES = {"He", "She", "They", "His", "Her", "Their", "It", "Its", "The", "A", "An", "This", "That", "Who", "Now", "Then",
+              "And", "But", "Yet", "As", "With", "At", "For", "In", "On", "Of", "By", "From", "To", "No", "Not", "Once"}
 
 
 def _facts_under(notebook: dict, keys: tuple[str, ...]) -> str:
@@ -289,11 +350,78 @@ def absence_faults(text: str, notebook: dict) -> list[str]:
         if name and name.split()[-1].lower() not in absent:
             faults.append(f"'{m.group(0).strip()}': the notebook says nothing of {name} being {word}; a player not in an expected "
                           "line-up is simply not expected to start, so leave the reason out")
-    scorers = _facts_under(notebook, _TOP_SCORER_KEYS)
+    # what makes a man a leading scorer: the facts about goals and scorers, a headline that says it ("becomes Lorient's
+    # all-time top scorer") and what football remembers ("Top scorer at World Cup 2062"); 23 Nov 2026: three stories were
+    # stopped by "He", "FC Lorient's" and "Espanyol" read as players' names
+    remembered = json.dumps(notebook.get("what_football_remembers") or {}, ensure_ascii=False).lower()
+    scorers = " ".join((_facts_under(notebook, _TOP_SCORER_KEYS), _facts_under(notebook, ("headline",)), remembered))
+    clubs = _facts_under(notebook, ("club", "team", "home", "away", "side", "opponent"))
     for m in _TOP_SCORER_RE.finditer(text):
-        name = (m.group(1) or m.group(4) or "").strip()
-        if name and name.split()[-1].lower() not in scorers:
+        name = (m.group(1) or m.group(4) or "").strip().removesuffix("'s").removesuffix("’s")
+        if name and (name.split()[0] in _NOT_NAMES or name.lower() in clubs):  # "Their top scorer Federico Rocchi", "England have
+            # the tournament's top scorer in Matt Allen": the name follows
+            after = re.match(r"[^.;,]{0,30}?((?:[A-ZÀ-Ý][\w'’\-]+\s?){1,3})", text[m.end():])
+            name = after.group(1).strip() if after and after.group(1).split()[0] not in _NOT_NAMES else ""
+        if not name or name.lower() in clubs:
+            continue
+        if name.split()[-1].lower() not in scorers:
             faults.append(f"'{m.group(0).strip()}': the notebook does not make {name} a leading scorer; say only what it gives")
+        elif (leaders := _tournament_leaders(notebook)) and "tournament" in text[max(0, m.start() - 40):m.end() + 10].lower() \
+                and not any(name.split()[-1].lower() in leader.lower() for leader in leaders):
+            faults.append(f"'{m.group(0).strip()}': the tournament's top scorer is {' and '.join(leaders)} (the_tournaments_top_scorers)")
+    return faults
+
+
+def _tournament_leaders(notebook: dict) -> list[str]:
+    """The tournament's leading scorers from the_tournaments_top_scorers ("Jake Woolley (England) 7"): all with the most goals."""
+    rows = []
+    for line in notebook.get("the_tournaments_top_scorers") or []:
+        found = re.match(r"(.+?) \(.*\) (\d+)$", str(line))
+        if found:
+            rows.append((found.group(1), int(found.group(2))))
+    top = max((n for _, n in rows), default=None)
+    return [name for name, n in rows if n == top]
+
+
+def _facts_find(notebook, key: str):
+    """The first value under ``key`` at any depth."""
+    if isinstance(notebook, dict):
+        if key in notebook:
+            return notebook[key]
+        values = notebook.values()
+    elif isinstance(notebook, list):
+        values = notebook
+    else:
+        return None
+    for v in values:
+        found = _facts_find(v, key)
+        if found is not None:
+            return found
+    return None
+
+
+_THROUGH = r"(?:go(?:es)?|went|are|is|march(?:es)?|move[sd]?|advance[sd]?|book(?:s|ed)?|reach(?:es|ed)?)\b[^.;]{0,25}?\b(?:through|into the|to the final|in the final)"
+_OUT = r"(?:are|is|go|goes|went|were|was)\s+(?:out|home|eliminated|knocked out)"
+
+
+def winner_faults(text: str, notebook: dict) -> list[str]:
+    """The winners and the losers the wrong way round in a knockout game (23 Nov 2026: Uruguay won 3-1 on penalties and
+    the story sent Brazil to the final)."""
+    through = _facts_find(notebook, "who_goes_through")
+    if not isinstance(through, str) or "; " not in through:
+        return []
+    winner, loser = through.split(" go through; ")[0], through.split("; ", 1)[1].removesuffix(" are out")
+    faults = []
+    for name, wrong in ((loser, _THROUGH), (winner, _OUT)):
+        pattern = re.compile(re.escape(name) + r"\s+" + wrong, re.I)
+        found = pattern.search(text) or re.search(r"sending\s+" + re.escape(name) + r"\s+(?:into|to|through)", text, re.I) if name == loser else pattern.search(text)
+        if found:
+            faults.append(f"'{found.group(0)}': the notebook says {through}")
+    shoot = _facts_find(notebook, "the_shoot_out_score")
+    if isinstance(shoot, str):
+        for name, word in ((loser, "won"), (winner, "lost")):
+            if found := re.search(re.escape(name) + r"\s+" + word + r"\s+(?:it\b|the shoot-out|on penalties)", text, re.I):
+                faults.append(f"'{found.group(0)}': the notebook says {shoot}")
     return faults
 
 
@@ -370,15 +498,19 @@ def text_faults(text: str, notebook: dict) -> list[str]:
     faults += [f"the score {a}-{b}" for a, b in _SCORE.findall(text) if (a, b) not in scores]
     faults += [f"the ground '{name}'" for name in dict.fromkeys(_GROUND.findall(text)) if not _known_ground(name, facts)]
     faults += number_faults(text, facts)
+    faults += player_count_faults(text, facts)
     faults += level_score_faults(text)
     faults += absence_faults(text, notebook)
     faults += own_league_lead_faults(text, notebook)
+    faults += winner_faults(text, notebook)
     if "home_form_before" in notebook and not notebook.get("match_report"):  # a match known only by its goals
-        faults += [f"'{word}': the notebook has no match report, so tell nothing of the play beyond the goals"
-                   for word in dict.fromkeys(m.group(0) for m in _PLAY.finditer(text))]
+        faults += [f"'{word}': the notebook has no match report, so it does not know this"
+                   for word in dict.fromkeys(m.group(0) for m in _PLAY.finditer(text))
+                   if not (notebook.get("sent_off") and _SENT_OFF.search(word))]  # the save's own sendings-off (goal kind 3)
     if copied_text(text, notebook):
         faults.append("passages copied word for word from an older text: write it new, in your own words")
     faults += stock_phrases(text)
+    faults += workings(text)
     faults += trait_copies(text, notebook)
     return list(dict.fromkeys(faults))
 
