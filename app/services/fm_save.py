@@ -3905,9 +3905,11 @@ def read_injury_groups(game_db: bytes, anchors: list | None = None) -> dict[int,
 # date, the competition's stage, 2 bytes, the team, 00, the opponent, 2 bytes, the fixture id; in training only 00;
 # then the date, a u16, the expected days out, the kind, the treatment, 00, a person, 00, the team, a byte, ffffffff,
 # 00, the cause (u16), ffff. Checked on the 29 Premier Division injuries of 11 Aug 2063 (the game's injury table).
+# The ffffffff after the team can hold a value (4 Dec 2026: Billy Laing's damaged achilles tendon, 117 days, had 01 and a
+# person there, so the archive missed it; 5 of about 3,400 current injuries in that save).
 _CURRENT_INJURY = re.compile(
     rb"\x01\x02(?P<injury>.{2})(?:\x00|\x01\x01.{4}.{4}.{2}.{4}\x00(?P<opponent>.{4}).{2}.{4})"
-    rb"(?P<date>.{3}\x08).{2}(?P<days>.{2})(?P<kind>[\x01-\x04])(?P<treatment>.)\x00.{4}\x00(?P<team>.{4}).\xff{4}\x00(?P<cause>.{2})\xff\xff",
+    rb"(?P<date>.{3}\x08).{2}(?P<days>.{2})(?P<kind>[\x01-\x04])(?P<treatment>.)\x00.{4}\x00(?P<team>.{4})..{4}\x00(?P<cause>.{2})\xff\xff",
     re.DOTALL)
 _CURRENT_REACH = 40_000  # from a current injury to its player's contract part
 
