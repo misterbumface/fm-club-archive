@@ -839,9 +839,88 @@ def for_notebook(refs: list[str], before: date) -> dict[str, list[str]] | None:
                 break
             lines.append(f"{m.day:%B %Y}: {m.line}")
             total += 1
-        if lines:
-            out[by_subject[subject][0].name] = lines
+        if subject.startswith("club:"):
+            # 4 Dec 2026: the papers called Real Madrid "the champions" for a month; their finals outweighed their league
+            # titles here, so no line said they hold nothing. Every club gets its newest title and what it holds now.
+            title = next((m for m in rows if m.subject == subject and m.kind == "title"), None)
+            newest = max((m for m in rows if m.subject == subject and m.kind == "title"), key=lambda m: m.day, default=None)
+            if newest is not None and f"{newest.day:%B %Y}: {newest.line}" not in lines:
+                lines.append(f"{newest.day:%B %Y}: {newest.line} (the newest title)")
+            now = holds_now(int(subject.split(":")[1]), before)
+            if now:
+                lines.insert(0, now)
+            name = (by_subject[subject][0].name if by_subject.get(subject) else title.name if title else None)
+            if lines and name is None:
+                name = _team_name(int(subject.split(":")[1])) or subject
+        else:
+            name = by_subject[subject][0].name if by_subject.get(subject) else None
+        if lines and name:
+            out[name] = lines
     return out or None
+
+
+HELD_SCOPES = ("league", "cup", "continental", "national_teams")  # senior titles; youth and reserve titles are not "held"
+
+
+def _world():
+    from app.models import world as world_models
+
+    return db.engines[world_models.BIND].connect()
+
+
+def _team_name(team_uid: int) -> str | None:
+    with _world() as c:
+        row = q._one(c, "select name from teams where fm_uid = :t", t=team_uid)
+    return row["name"] if row else None
+
+
+def holds_now(team_uid: int, before: date) -> str | None:
+    """What a side holds on a day, from the game's own champions: "Now (September 2064): holds no title; the Spanish First
+    Division champions are Athletico Madrid (2063/64); Real Madrid FC last won it in 2057/58." None when the save has no
+    finished senior edition for it."""
+    day = str(before)
+    with _world() as c:
+        held = q._rows(c, "select c.name, e.season_label from competition_editions e join competitions c on c.fm_uid = e.competition_uid "
+                          "join edition_places p on p.competition_uid = e.competition_uid and p.year = e.year and p.place = 1 "
+                          f"where p.team_uid = :t and c.scope in {HELD_SCOPES} and e.decided_on < :d and e.year = "
+                          "(select max(e2.year) from competition_editions e2 where e2.competition_uid = e.competition_uid "
+                          "and e2.decided_on < :d) order by e.decided_on desc", t=team_uid, d=day)
+        league = q._one(c, "select f.competition_uid uid, c.name from fixtures f join competitions c on c.fm_uid = f.competition_uid "
+                           "where (f.home_uid = :t or f.away_uid = :t) and c.scope = 'league' and f.date < :d "
+                           "order by f.date desc limit 1", t=team_uid, d=day)
+        champions = last = None
+        if league:
+            champions = q._one(c, "select t.name, e.season_label from competition_editions e join edition_places p on "
+                                  "p.competition_uid = e.competition_uid and p.year = e.year and p.place = 1 join teams t on "
+                                  "t.fm_uid = p.team_uid where e.competition_uid = :c and e.decided_on < :d "
+                                  "order by e.year desc limit 1", c=league["uid"], d=day)
+            last = q._one(c, "select e.season_label from competition_editions e join edition_places p on p.competition_uid = "
+                             "e.competition_uid and p.year = e.year and p.place = 1 where e.competition_uid = :c and p.team_uid = :t "
+                             "and e.decided_on < :d order by e.year desc limit 1", c=league["uid"], t=team_uid, d=day)
+        name = q._one(c, "select name from teams where fm_uid = :t", t=team_uid)
+    if not held and not champions:
+        return None
+    parts = [("holds " + ", ".join(f"the {h['name']} ({h['season_label']})" for h in held)) if held else "holds no title"]
+    if champions and not any(h["name"] == league["name"] for h in held):
+        parts.append(f"the {league['name']} champions are {champions['name']} ({champions['season_label']})")
+        if name:
+            parts.append(f"{name['name']} last won it in {last['season_label']}" if last else f"{name['name']} have never won it in the archive")
+    return f"Now ({before:%B %Y}): " + "; ".join(parts)
+
+
+def for_club_text(team_uid: int, before: date) -> list[str]:
+    """All a club's memories for its "About the club", the titles first, then the weightiest; the line of what it holds
+    now leads (4 Dec 2026: the Real Madrid history gave them a title the game gave Barcelona)."""
+    rows = (Memory.query.filter(Memory.subject == f"club:{team_uid}", Memory.day < before)
+            .order_by(Memory.day.desc()).all())
+    titles = [m for m in rows if m.kind == "title"]
+    others = sorted((m for m in rows if m.kind != "title"), key=lambda m: (-m.weight, -m.day.toordinal()))
+    lines = [f"{m.day:%B %Y}: {m.line}" for m in titles + others[:CLUB_TEXT_OTHERS]]
+    now = holds_now(team_uid, before)
+    return ([now] if now else []) + lines
+
+
+CLUB_TEXT_OTHERS = 40  # the weightiest non-title memories for a club history (finals, exits, big nights)
 
 
 RIVALRY_TIES = 5  # the latest ties shown under a record

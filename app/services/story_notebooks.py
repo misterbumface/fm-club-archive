@@ -173,8 +173,12 @@ def club_notebook(connection: Connection, club_uid: int) -> dict | None:
         return [{"name": r["name"], "seasons": r["seasons"], "league_games": r["apps"], "league_goals": r["goals"]}
                 for r in rows[:CLUB_LEADERS]]
 
+    from app.services import memories
+
+    remembered = memories.for_club_text(club_uid, today or date.today())
     return {
         "game_date": str(today) if today else None,
+        **({"what_football_remembers": remembered} if remembered else {}),
         "club": team["name"], "country": nation["name"] if nation else None,
         "home_ground": ground["stadium"] if ground else None,
         "manager": {"name": manager["name"], "since": str(manager["staff_since"]) if manager["staff_since"] else None} if manager else None,
