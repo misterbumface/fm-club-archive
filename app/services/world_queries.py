@@ -1504,9 +1504,10 @@ def edition(connection: Connection, uid: int, year: int) -> dict | None:
     for f in fixtures:
         stages[f["stage"]].append(f)
     rounds = round_names(sorted(stages.values(), key=lambda games: games[0]["date"]))
+    head_to_head = uses_head_to_head(connection, uid)  # 4 Dec 2026: the edition page sorted 2061/62 by goal difference still
     for r in rounds:
         if r["name"].startswith("Group") or r["name"] == "League phase":
-            r["table"] = table_from(r["games"])
+            r["table"] = table_from(r["games"], head_to_head=head_to_head)
     places = {r["place"]: r["team_uid"] for r in _rows(connection, "select place, team_uid from edition_places where competition_uid = :c and year = :y "
                                                                     "and place <= 3", c=places_from, y=year)}
     final = None

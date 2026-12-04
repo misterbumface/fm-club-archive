@@ -349,6 +349,7 @@ def tournament(c: Connection, uid: int) -> dict | None:
     rounds = q.round_names(sorted(stages.values(), key=lambda games: str(games[0]["date"])))
     teams = q.teams(c, {t for f in rows for t in (f["home_uid"], f["away_uid"])})
     groups, knockout = [], []
+    head_to_head = q.uses_head_to_head(c, uid)
     first_group = next((i for i, r in enumerate(rounds) if (r.get("name") or "").startswith("Group") or r.get("name") == "League phase"), None)
     qualifying = 0
     for index, r in enumerate(rounds):
@@ -358,7 +359,7 @@ def tournament(c: Connection, uid: int) -> dict | None:
             name = f"Qualifying round {qualifying}"  # the rounds before the groups or the league phase
         if name.startswith("Group") or name == "League phase":
             table = [{**row, "team": teams.get(row["team_uid"], {}), "crest": crest(teams.get(row["team_uid"]))}
-                     for row in q.table_from(r["games"])]
+                     for row in q.table_from(r["games"], head_to_head=head_to_head)]
             for team in {t for f in r["games"] for t in (f["home_uid"], f["away_uid"])} - {row["team_uid"] for row in table}:
                 table.append({"team_uid": team, "team": teams.get(team, {}), "crest": crest(teams.get(team)), "played": 0, "won": 0,
                               "drawn": 0, "lost": 0, "scored": 0, "conceded": 0, "points": 0, "form": [], "difference": 0, "position": len(table) + 1})
