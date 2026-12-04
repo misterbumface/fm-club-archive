@@ -926,7 +926,20 @@ def league_table(connection: Connection, competition_uid: int, start: str, end: 
     if fixtures:
         main = Counter(f["stage"] for f in fixtures).most_common(1)[0][0]
         fixtures = [f for f in fixtures if f["stage"] == main]
-    return table_from(fixtures)
+    return table_from(fixtures, head_to_head=uses_head_to_head(connection, competition_uid))
+
+
+# Leagues that split sides level on points by their games against each other before goal difference (4 Dec 2026: the
+# archive put Real Madrid above Barcelona in 2061/62 on goal difference, 79 points each; Barcelona won the head-to-head
+# and the title, and a club bio then gave Madrid that title). Checked against the game's champions in every title tie of
+# the archive: Spain 2 of 2 and Portugal 3 of 3 by head-to-head; Italy's game follows goal difference (3 of 4), so not Italy.
+HEAD_TO_HEAD_NATIONS = {"Spain", "Portugal"}
+
+
+def uses_head_to_head(connection: Connection, competition_uid: int) -> bool:
+    row = _one(connection, "select n.name from competitions c join nations n on n.fm_uid = c.nation_uid where c.fm_uid = :c",
+               c=competition_uid)
+    return bool(row and row["name"] in HEAD_TO_HEAD_NATIONS)
 
 
 PLAY_OFF_SHARE = 0.03  # a league stage with under this share of the league's games is a play-off (the game keeps stage ids
@@ -947,8 +960,10 @@ def play_off_stages(connection: Connection, competition_uids) -> set[tuple[int, 
             if n < PLAY_OFF_SHARE * sum(stages.values())}
 
 
-def table_from(fixtures: list[dict]) -> list[dict]:
-    """A table from games in date order (3 points a win); unplayed games do not count."""
+def table_from(fixtures: list[dict], head_to_head: bool = False) -> list[dict]:
+    """A table from games in date order (3 points a win); unplayed games do not count. With ``head_to_head``, sides
+    level on points are split by the games between them (points, goal difference, goals) once each pair has met home
+    and away, then by goal difference and goals."""
     rows: dict[int, dict] = {}
     for f in fixtures:
         if f["home_goals"] is None:
@@ -960,10 +975,32 @@ def table_from(fixtures: list[dict]) -> list[dict]:
                  **{{"W": "won", "D": "drawn", "L": "lost"}[result]: 1})
             r["form"] = (r["form"] + [result])[-5:]
     table = sorted(rows.values(), key=lambda r: (-r["points"], -(r["scored"] - r["conceded"]), -r["scored"]))
+    if head_to_head:
+        table = _split_by_head_to_head(table, fixtures)
     for position, r in enumerate(table, 1):
         r["position"] = position
         r["difference"] = r["scored"] - r["conceded"]
     return table
+
+
+def _split_by_head_to_head(table: list[dict], fixtures: list[dict]) -> list[dict]:
+    out, i = [], 0
+    while i < len(table):
+        j = i
+        while j < len(table) and table[j]["points"] == table[i]["points"]:
+            j += 1
+        level = table[i:j]
+        if len(level) > 1:
+            teams = {r["team_uid"] for r in level}
+            games = [f for f in fixtures if f["home_goals"] is not None and f["home_uid"] in teams and f["away_uid"] in teams]
+            met = Counter((f["home_uid"], f["away_uid"]) for f in games)
+            if all(met[(a, b)] for a in teams for b in teams if a != b):  # every pair home and away
+                mini = {r["team_uid"]: r for r in table_from(games)}
+                level.sort(key=lambda r: (-mini[r["team_uid"]]["points"], -mini[r["team_uid"]]["difference"],
+                                          -mini[r["team_uid"]]["scored"], -(r["scored"] - r["conceded"]), -r["scored"]))
+        out += level
+        i = j
+    return out
 
 
 def club_overview(connection: Connection, team_uid: int) -> dict:
