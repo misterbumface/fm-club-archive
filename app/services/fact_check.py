@@ -673,17 +673,29 @@ class Checker:
         return ("; the assists in this game: " + ", ".join(f"{r['name']} {r['assists']}" for r in rows)) if rows else ""
 
 
-def claims(model: str, key: str, article_text: str, notebook: dict) -> list[dict]:
-    """The article's hard facts in fixed fields, from the model."""
-    from app.services.story_writer import request_json
+# 5 Dec 2026: the checker (gpt-6-luna, thinking low) ran out of its 5,000 tokens on a 1,100-word round-up and answered
+# nothing, so long matchday pieces went out unchecked (28 Nov, 4 Dec). It gets more room, and a piece it still cannot
+# answer for is checked in halves, by paragraphs.
+CLAIM_TOKENS = 16_000
+HALVES_FROM = 300  # words: a shorter piece that fails is not split
 
-    from app.services.story_writer import StoryError
+
+def claims(model: str, key: str, article_text: str, notebook: dict, halves: bool = True) -> list[dict]:
+    """The article's hard facts in fixed fields, from the model."""
+    from app.services.story_writer import StoryError, request_json
 
     try:
         answer = request_json(model, key, [{"role": "system", "content": PROMPT}, {"role": "user", "content": json.dumps(
-            {"notebook": notebook, "article": article_text}, ensure_ascii=False, default=str)}], temperature=0.0)
-    except StoryError as exc:  # the checker could not answer: the article keeps the checks it had before
-        current_app.logger.warning("fact check failed: %s", exc)
+            {"notebook": notebook, "article": article_text}, ensure_ascii=False, default=str)}], temperature=0.0,
+            max_tokens=CLAIM_TOKENS)
+    except StoryError as exc:  # the checker could not answer
+        paragraphs = [x for x in article_text.split("\n\n") if x.strip()]
+        if halves and len(article_text.split()) >= HALVES_FROM and len(paragraphs) > 1:
+            current_app.logger.warning("fact check failed (%s): checking the piece in two halves", exc)
+            middle = len(paragraphs) // 2
+            return [c for part in ("\n\n".join(paragraphs[:middle]), "\n\n".join(paragraphs[middle:]))
+                    for c in claims(model, key, part, notebook, halves=False)]
+        current_app.logger.warning("fact check failed: %s", exc)  # the article keeps the checks it had before
         return []
     found = answer.get("claims") if isinstance(answer, dict) else None
     return [c for c in found if isinstance(c, dict) and c.get("sentence")] if isinstance(found, list) else []

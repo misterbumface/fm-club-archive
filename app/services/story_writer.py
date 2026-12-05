@@ -576,9 +576,10 @@ def api_error(response) -> StoryError:
     return StoryError(f"The AI model answered with an error ({response.status_code}).")
 
 
-def request_json(model: str, key: str, messages: list[dict], temperature: float = 0.5, retry: bool = True) -> dict:
+def request_json(model: str, key: str, messages: list[dict], temperature: float = 0.5, retry: bool = True,
+                 max_tokens: int = MAX_TOKENS) -> dict:
     """The model's answer, a JSON object; an answer that is not JSON is asked for once more."""
-    url, headers, payload = ai_request_config(model=model, api_key=key, messages=messages, max_tokens=MAX_TOKENS,
+    url, headers, payload = ai_request_config(model=model, api_key=key, messages=messages, max_tokens=max_tokens,
                                               temperature=temperature, response_format={"type": "json_object"})
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=ai_timeout(model, TIMEOUT_SECONDS))
@@ -598,7 +599,7 @@ def request_json(model: str, key: str, messages: list[dict], temperature: float 
             raise StoryError("The AI model's answer was not a text.") from exc
         again = messages + [{"role": "assistant", "content": content[:4000]},
                             {"role": "user", "content": 'Answer again, only with a JSON object: {"text": "..."}.'}]
-        return request_json(model, key, again, temperature, retry=False)
+        return request_json(model, key, again, temperature, retry=False, max_tokens=max_tokens)
     if not isinstance(answer, dict):
         current_app.logger.warning("AI answer not a JSON object: %r", content[:300])
         raise StoryError("The AI model's answer was not a text.")

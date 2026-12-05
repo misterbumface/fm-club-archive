@@ -461,11 +461,17 @@ def article_notebook(connection: Connection, lead: Lead, published: date) -> dic
                 notebook["competition_season"] = edition
         elif kind == "match" and "match_report" not in notebook:
             day, home, away = rest.split(":")
-            fixture = q._one(connection, "select id from fixtures where date = :d and home_uid = :h and away_uid = :a",
-                             d=day, h=int(home), a=int(away))
+            fixture = q._one(connection, "select id, home_goals, away_goals from fixtures where date = :d and home_uid = :h "
+                                         "and away_uid = :a", d=day, h=int(home), a=int(away))
             report = story_notebooks.match_report_facts(connection, fixture["id"]) if fixture else None
             if report:
-                notebook["match_report"] = report
+                # 5 Dec 2026: a round's notebook carried one game's report with no word of which game, and a writer put
+                # Darmstadt's ground under Stuttgart v Dortmund
+                names = q.teams(connection, [int(home), int(away)])
+                score = f" {fixture['home_goals']}-{fixture['away_goals']} " if fixture["home_goals"] is not None else " v "
+                game = (f"{names.get(int(home), {}).get('name', home)}{score}{names.get(int(away), {}).get('name', away)}, "
+                        f"{date.fromisoformat(day):%-d %B %Y}")
+                notebook["match_report"] = {"the_game": game + " (this report is of this one game only)", **report}
             elif fixture and "players_we_know_of" not in notebook:  # the report is gone: the rows kept for the followed players
                 known = story_notebooks.known_players_facts(connection, fixture["id"])
                 if known:
