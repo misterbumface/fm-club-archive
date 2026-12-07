@@ -243,7 +243,9 @@ KIND_NOTES = {
                          "biggest clubs' first, and the groups or the league phase as they stand; in the knockout rounds, "
                          "each tie as the results give it. Lead with the biggest story "
                          "of the round (a giant beaten, a club through or out, a rout), then the rest; say what the table means "
-                         "for the next matchday. Report only the results and tables given.",
+                         "for the next matchday. Report only the results and tables given. Tell each game's goals only as "
+                         "the_goals_in_order gives them: in that order, and who led only as the score after each goal says. "
+                         "In a group or a league phase one game puts no club out or through: never say so.",
     "european_nights": "This is about one country's clubs in continental competition since the last editions (the region fact "
                        "says where: Europe, or South America for the Libertadores; never call it Europe otherwise): every "
                        "result in every continental competition and where they stand in their groups. Write it for that country's readers: how their "

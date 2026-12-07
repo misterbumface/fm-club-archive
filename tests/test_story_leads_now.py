@@ -68,7 +68,7 @@ def test_the_league_round_up_tells_the_cycles_results_and_the_table(small_world)
     assert first.facts["match_day"] == "2063-08-24" and second.facts["match_day"] == "2063-08-31"
     assert second.headline == "English Premier Division, match day of 2063-08-31: Liverpool 0-1 Chelsea, Chelsea won"  # the biggest clubs' game first
     game = second.facts["big_games"][0]
-    assert game["result"].endswith("Liverpool 0-1 Chelsea, Chelsea won") and game["goals"] == ["Sam Scorer 10' (Liverpool)"]
+    assert game["result"].endswith("Liverpool 0-1 Chelsea, Chelsea won") and game["goals"] == ["Sam Scorer 10' (Liverpool; Liverpool 1-0 Chelsea)"]
     assert second.facts["table_top"][0].startswith("1. Chelsea: 12 points from 4 games") and "other_results" not in second.facts
     assert second.facts["without_a_win"] == ["Tottenham"] and "home" in second.beats
     assert any(ref.startswith("match:2063-08-31") for ref in second.refs)

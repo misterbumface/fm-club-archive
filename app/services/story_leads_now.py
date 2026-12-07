@@ -360,14 +360,26 @@ def _how_goals_went_in(w, f: dict) -> list[str] | None:
                     "nothing of its range."]
 
 
-def _game_in_full(w, f: dict, place: dict[int, int]) -> dict:
+def _goals_in_order(w, f: dict) -> list[str] | None:
+    """A game's goals in the order they came, each with its team and the score it made ("Pablo Ferrer 41' (Chelsea; FC
+    Nantes 0-1 Chelsea)"). 7 Dec 2026: from bare goal rows a writer put Nantes' 49th-minute goal before Chelsea's two in
+    the 41st and 44th, gave Nantes "the lead for five minutes" they never had, and headlined that Chelsea were out."""
     goals = w.rows("select g.minute, g.added_time, g.side, g.kind, p.name from goals g left join people p on p.fm_uid = g.scorer_uid "
-                   "where g.fixture_id = :f and g.kind in (0, 1, 2) order by g.minute, g.seq", f=f["id"])
+                   "where g.fixture_id = :f and g.kind in (0, 1, 2) order by g.minute, g.added_time, g.seq", f=f["id"])
+    home, away = w.name(f["home_uid"]), w.name(f["away_uid"])
+    score, lines = [0, 0], []
+    for g in goals:
+        score[g["side"]] += 1
+        lines.append(f"{('own goal by ' if g['kind'] == 1 else '') + (g['name'] or 'unknown')} {g['minute']}"
+                     f"{'+' + str(g['added_time']) if g['added_time'] else ''}'{' (pen)' if g['kind'] == 2 else ''} "
+                     f"({home if g['side'] == 0 else away}; {home} {score[0]}-{score[1]} {away})")
+    return lines or None
+
+
+def _game_in_full(w, f: dict, place: dict[int, int]) -> dict:
     best = w.rows("select p.name from match_reports r join people p on p.fm_uid = r.player_of_the_match_uid where r.fixture_id = :f", f=f["id"])
     game = {"result": _result_line(w, f),
-            "goals": [f"{('own goal by ' if g['kind'] == 1 else '') + (g['name'] or 'unknown')} {g['minute']}"
-                      f"{'+' + str(g['added_time']) if g['added_time'] else ''}'{' (pen)' if g['kind'] == 2 else ''} "
-                      f"({w.name(f['home_uid'] if g['side'] == 0 else f['away_uid'])})" for g in goals] or None,
+            "goals": _goals_in_order(w, f),
             "how_the_goals_went_in": _how_goals_went_in(w, f),
             "player_of_the_match": best[0]["name"] if best else None, "attendance": f["attendance"] or None,
             "places_now": f"{w.name(f['home_uid'])} {place.get(f['home_uid'], '?')}, {w.name(f['away_uid'])} {place.get(f['away_uid'], '?')}"}
@@ -1016,6 +1028,9 @@ def continental_rounds(w) -> list:
                  "results": [_result_line(w, f) + (f" ({ties[f['id']]['round'].split(', ', 1)[1]}; {ties[f['id']]['the_tie']})"
                                                    if f["id"] in ties and ties[f["id"]].get("the_tie") else "") for f in games[:EURO_RESULTS]],
                  "groups_now": None if ties else _group_lines(w, uid, teams)}
+        if not ties:  # each game's goals, in order with the score they made: the writer needs no question for them
+            facts["the_goals_in_order"] = [f"{_result_line(w, f)}: " + "; ".join(goals)
+                                           for f in games[:EURO_RESULTS] if (goals := _goals_in_order(w, f))] or None
         followed = [_result_line(w, f) for f in games if w.followed(f["home_uid"], f["away_uid"])]
         if followed:
             facts["the_followed_clubs"] = followed
