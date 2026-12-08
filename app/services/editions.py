@@ -764,6 +764,9 @@ def rewrite_article(article: WorldSoccerArticle) -> WorldSoccerArticle:
 def _refind(connection, lead, until: date) -> None:
     """A tournament story's facts found again with the code of today, for the same cycle (22 Nov 2026: four Euro stories
     called the first quarter-final "the final"; written again from their stored facts, they would have said it again)."""
+    if lead.kind == "giant_killing":  # 8 Dec 2026: a cup upset gets its round and the_final, which older stored facts lack
+        _cup_stage_again(connection, lead, until)
+        return
     tournament = lead.kind.startswith("tournament_") or lead.kind == "our_players_at_tournament"
     if not tournament and lead.kind != "career_end":  # 23 Nov 2026: a retirement too ("a farewell that never came")
         return
@@ -777,6 +780,24 @@ def _refind(connection, lead, until: date) -> None:
     fresh = next((f for f in found if (f.key == lead.key if tournament else f.refs[:1] == lead.refs[:1])), None)  # the player
     if fresh is not None:
         lead.headline, lead.facts = fresh.headline, fresh.facts
+
+
+def _cup_stage_again(connection, lead, until: date) -> None:
+    """A giant-killing's round and whether it was the final, found again for its game (a stored lead from before 8 Dec 2026
+    has neither, and "Shrewsbury sink Swansea" was written again as "2 cups in 2 rounds")."""
+    from app.services.story_leads import _cup_stage, _World
+
+    ref = lead.refs[0] if lead.refs else ""
+    if not ref.startswith("match:"):
+        return
+    _, day, home, away = ref.split(":")[:4]
+    world = _World(connection, until, until)
+    games = world.rows("select * from fixtures where date like :d and home_uid = :h and away_uid = :a",
+                       d=f"{day}%", h=int(home), a=int(away))
+    if not games or games[0]["competition_uid"] is None:
+        return
+    comp = world.comp(games[0]["competition_uid"])
+    lead.facts.update(_cup_stage(world, games[0], comp["scope"]))
 
 
 def move_article(article: WorldSoccerArticle, step: int) -> None:
