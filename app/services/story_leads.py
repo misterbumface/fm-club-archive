@@ -365,6 +365,34 @@ def _knockout_and_international_games(w: _World) -> list[dict]:
                   s=str(w.since), u=str(w.until))
 
 
+def _cup_stage(w: _World, f: dict, scope: str) -> dict:
+    """Where a cup game stands in its edition: the round counted from the edition's first games (domestic cups only) and
+    whether it was the final. 8 Dec 2026: with neither, "Shrewsbury (level 4) beat Swansea (level 2) 1-0 in the Carabao
+    Cup" became "One-nil, and the cup is Shrewsbury's", of a third-round game."""
+    day = str(f["date"])[:10]
+    final = bool(w.rows("select 1 from competition_editions where competition_uid = :c and decided_on = :d",
+                        c=f["competition_uid"], d=day))
+    if final:
+        return {"the_final": "yes: the winner takes the cup"}
+    if scope == "national_teams":  # a friendly or a group game: no cup to win or lose here
+        return {}
+    stage = {"the_final": "no: the winner has won no cup; the competition goes on"}
+    if scope != "cup":
+        return stage
+    before = w.rows("select max(decided_on) d from competition_editions where competition_uid = :c and decided_on < :d",
+                    c=f["competition_uid"], d=day)
+    start = str(before[0]["d"]) if before and before[0]["d"] else str(date.fromisoformat(day) - timedelta(days=330))
+    stages: dict[int, list[dict]] = defaultdict(list)
+    for g in w.rows("select * from fixtures where competition_uid = :c and date > :s and date <= :d order by date, id",
+                    c=f["competition_uid"], s=start, d=day):
+        stages[g["stage"]].append(g)
+    rounds = q.round_names(sorted(stages.values(), key=lambda games: str(games[0]["date"])))
+    number = next((i for i, r in enumerate(rounds, 1) if any(g["id"] == f["id"] for g in r["games"])), None)
+    if number:
+        stage["round"] = f"round {number} of this season's competition"
+    return stage
+
+
 def _giant_killings(w: _World) -> list[Lead]:
     """Wins over a side two or more league levels higher (domestic cups), or with a reputation far
     above the winner's (any senior cup, continental or national-team match)."""
@@ -402,7 +430,7 @@ def _giant_killings(w: _World) -> list[Lead]:
                           {"competition": comp["name"], "date": str(f["date"]), "winner": w.name(winner), "winner_level": winner_level,
                            "loser": w.name(loser), "loser_level": loser_level, "winner_reputation": winner_rep,
                            "loser_reputation": loser_rep, "score": f"{scored}-{conceded}", "decided": how.strip(" ,") or None,
-                           "attendance": f["attendance"], **({"the_tie": tie} if tie else {})},
+                           "attendance": f["attendance"], **_cup_stage(w, f, comp["scope"]), **({"the_tie": tie} if tie else {})},
                           [f"match:{f['date']}:{f['home_uid']}:{f['away_uid']}", f"club:{winner}", f"club:{loser}"],
                           w.beats_for(winner, loser, competition_uid=f["competition_uid"])))
     return sorted(leads, key=lambda lead: -lead.score)[:30]

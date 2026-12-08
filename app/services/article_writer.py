@@ -342,7 +342,8 @@ KIND_NOTES = {
     "giant_killing": "A smaller side beat a bigger one. When the story's facts give the_tie, the game is one leg of a two-legged "
                      "tie: give the first leg, the aggregate and who goes through exactly as the_tie says, and count a lead or a "
                      "margin only from those scores. A side that goes through has not lost the tie, and a tie that is over has "
-                     "no fight left in it.",
+                     "no fight left in it. the_final says whether the game was the final: when it says no, the winner has won "
+                     "no cup and the competition goes on (give the round only as the facts give it).",
     "manager_out": "A high-profile club's manager has gone: how (sacked, resigned, retired, as given), his spell's record and "
                    "honours, where the club stands, and the successor when one is named. Do not invent the board's words, a "
                    "pay-off or candidates.",
