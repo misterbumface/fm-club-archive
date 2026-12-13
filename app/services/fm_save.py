@@ -1379,11 +1379,19 @@ OBJECTIVE_TEXTS = {
     0x3D: "Maintain the club's status as the most reputable team in its continent",
     0x3E: "Maintain the club's status as the biggest team in the world", 0x40: "Grow the club's reputation",
     0x51: "Maximum one-year contracts for players over the age of {n}", 0x52: "Maximum two-year contracts for players over the age of {n}",
+    # 12 Dec 2026: Athletic Bilbao lists this locked rule separately from removable board objectives.
+    0x56: "Cannot sign non-Basque players",
     0x53: "Maximum three-year contracts for players over the age of {n}", 0x54: "Minimum {n}-year contracts for first-team players",
     0x55: "Sell players before buying", 0x5F: "Negative transfer budget business model", 0x64: "Sign players from the club's own country",
+    # 12 Dec 2026: Crotone's first removable policy precedes possession and set pieces.
+    0x5E: "Recoup funds through player sales",
+    # 12 Dec 2026: Atlético de Rafaela's last removable board policy, also shown under Board Culture.
+    0x66: "Sign players from the lower levels of the domestic game",
     0x67: "Sign high-reputation players", 0x68: "Sign players under the age of {n} for the first team",
     0x69: "Sign players under the age of {n} for the future", 0x6B: "Do not sign players over the age of {n}",
     0x78: "Develop players using the club's youth system",
+    # 12 Dec 2026: Cádiz's editor names Spanish Federation 1B (6023), even while the club plays in 1A.
+    0x7A: "Maintain the {competition}'s best youth system",
     0x79: "Maintain the best youth system in the country", 0x7B: "Maintain the best youth system in the world",
     0x96: "Play attacking football", 0x97: "Play defensively solid football", 0x98: "Play possession football",
     0x99: "Play direct football",
@@ -1408,16 +1416,39 @@ TARGET_TEXTS = {
     0x0E: "Reach at least the semi-finals of a domestic cup", 0x10: "Win automatic promotion to the {competition}",
     0x20: "Finish in mid-table in the {competition}", 0x21: "Be competitive in the {competition}",
     0x24: "Avoid relegation from the {competition}", 0x29: "Repair the club's financial damage", 0x3F: "Grow the club's reputation",
+    # 12 Dec 2026: Boreham Wood's board names the Championship in both seasons, 2065/66 and 2066/67.
+    0x03: "Win promotion to the {competition}",
+    0x0F: "Remain in the {competition}",
+    # 12 Dec 2026: Southampton's 2066/67 and 2068/69 targets share league 7 and value 1.
+    0x04: "Become recognised as the 'best of the rest'",
+    0x05: "Challenge for the {competition} title",
+    0x7B: "Develop the best youth system in the world",
+    # 12 Dec 2026: Barrow's 2064/65 board asks for an attempt, unlike the stronger 0x24.
+    0x1D: "Attempt to avoid relegation from the {competition}",
+    # 12 Dec 2026: Ajax lists this alongside reputation growth (3F) for 2064/65.
+    0x3C: "Become the most reputable team in the country",
+    # 12 Dec 2026: Newcastle's 2065/66 plan says "Develop". The undated 0x79 policy says "Maintain".
+    0x79: "Develop the best youth system in the country",
+    # 12 Dec 2026: Sampdoria's 2066/67 editor list names Serie B (23), alongside promotion to Serie A (22).
+    0x7A: "Develop the {competition}'s best youth system",
 }
-NAMES_A_COMPETITION = {0x01, 0x02, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x10, 0x20, 0x21, 0x24}
+# 12 Dec 2026: Argeş (25) and Botoşani (26) both reference Liga II (345). Their later plans name the league.
+# 12 Dec 2026: Rapid Vienna (1E), Hartberg (25) and LASK (26) all reference the Austrian Premier Division (293).
+NAMES_A_COMPETITION = {0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0F, 0x10, 0x1D, 0x1E, 0x20, 0x21, 0x24, 0x25, 0x26, 0x7A}
 # The minimum round a cup target asks for, from its number (the game's tooltips: 0A with 3 a quarter-final at four clubs and
 # competitions, 09 with 2 a semi-final at Ponferrada); other numbers are not proven, so the text keeps the screen's words
 TARGET_ROUNDS = {(0x0A, 3): "the quarter-finals", (0x09, 2): "the semi-finals"}
 
 
-def target_text(kind: int, competition: str | None, number: int | None) -> str | None:
+def target_text(kind: int, competition: str | None, number: int | None, *, competition_key: int | None = None) -> str | None:
     """A dated target's words, with the minimum round where it is known: "Reach the latter stages of the English FA Cup (at
     least the quarter-finals)"."""
+    # 12 Dec 2026: Barrow (FA Cup) and Genoa (Coppa Italia), 2064/65. European cups also carry 6.
+    if kind == 0x0C and (competition_key, number) in {(664, 8), (652, 6)} and competition:
+        return f"Reach the {competition} proper"
+    # 12 Dec 2026: Parma (2) and Sampdoria (3) both show top three in Serie B, 2064/65.
+    if kind == 0x26 and competition_key == 23 and number in (2, 3) and competition:
+        return f"Finish in the {competition}'s top three places"
     template = TARGET_TEXTS.get(kind)
     if template is None or ("{competition}" in template and not competition):
         return None
@@ -1479,7 +1510,7 @@ def read_club_objectives(manager_manager: bytes) -> dict[int, list[ClubObjective
                 BOARD if manager_manager[p + 2] == 1 else SUPPORTERS, kind, min(importance, 10),
                 ref - 1 if kind in NAMES_A_CLUB and 0 < ref < 0xFFFF and due is None else None,
                 amount if amount >= 0 else None, decode_match_date(manager_manager[p + 23:p + 27]), due,
-                ref if due is not None and kind in NAMES_A_COMPETITION and ref != 0xFFFF else None))
+                ref if ref != 0xFFFF and (kind == 0x7A or (due is not None and kind in NAMES_A_COMPETITION)) else None))
     return found
 
 
@@ -4215,7 +4246,12 @@ def _match_side(buffer: bytes, start: int, team: int) -> tuple[MatchSide, int] |
 
 def read_match_reports(match_stats_cfg: bytes) -> list[MatchReport]:
     """Every full match report in ``match_stats_cfg.dat`` (see the module notes)."""
-    stream = b"".join(iter_inner_blocks(match_stats_cfg))
+    return match_reports_from_stream(b"".join(iter_inner_blocks(match_stats_cfg)))
+
+
+def match_reports_from_stream(stream: bytes) -> list[MatchReport]:
+    """Parse expanded match data, including the report embedded in an APM."""
+
     reports = []
     for match in _MATCH_TEAMS.finditer(stream):
         home_team, away_team = struct.unpack("<II", match.group(1) + match.group(2))

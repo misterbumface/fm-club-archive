@@ -486,3 +486,34 @@ def test_a_players_club_from_the_team_history_is_checked_against_his_seasons_and
     clubs = dict(world_connection.execute(select(people.c.fm_uid, people.c.team_uid)).all())
     assert clubs == {1: 595, 2: 630, 3: 800, 4: 630, 5: 700}
     assert reader.counts["players whose club was corrected (the team history disagreed)"] == 3
+
+
+def test_assists_survive_expiry_and_repeat_imports(world_connection):
+    _seed_teams(world_connection)
+    day = date(2062, 8, 20)
+    fm = save_import.fm_save
+    fixture = fm.Fixture(0, 162, 1, 541, 560, day, 1, 0, goals=(fm.Goal(402195, 0, 0, 90, 5),))
+    reader = _FakeReader(day, [fixture], {541: 630, 560: 650})
+    reader._write_fixtures(world_connection)
+    reader.person_uid[88] = 780
+    report = fm.MatchReport(0, 1, "", None, None, None, 90, fm.MatchSide(541, 1, ()), fm.MatchSide(560, 1, ()))
+    reader.parts = {"match_reports": [report], "rolling_assists": [(0, ((0, 90, 5, 402195, 88),))]}
+    played = {(1, 541, 560): [fixture]}
+    reader._write_assists(world_connection, played)
+    reader._write_assists(world_connection, played)
+    assert reader.counts["assists added"] == 1
+    reader.parts = {}
+    reader.stages[162] = 12  # force an upsert with no highlight
+    reader._write_fixtures(world_connection)
+    reader._write_assists(world_connection, played)
+    assert world_connection.scalar(select(world.WorldGoal.assist_uid)) == 780
+    reader.stages[162] = 13
+    reader.fixtures = [fm.Fixture(0, 162, 1, 541, 560, day, 1, 0, goals=(fm.Goal(402195, 0, 0, 10, 0),))]
+    reader._write_fixtures(world_connection)
+    old = (day, 630, 650, ((0, 90, 5, 2002382729, 780),))
+    reader.parts = {"apm_assists": [old]}
+    reader._write_assists(world_connection, {})
+    assert world_connection.scalar(select(world.WorldGoal.assist_uid)) is None
+    reader.parts = {"apm_assists": [(day, 630, 650, ((0, 10, 0, 2002382729, 999),))]}
+    reader._write_assists(world_connection, {})
+    assert world_connection.scalar(select(world.WorldGoal.assist_uid)) == 999

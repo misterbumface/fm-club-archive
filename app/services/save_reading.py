@@ -18,7 +18,7 @@ from typing import Any
 
 import numpy as np
 
-from app.services import fm_save, fm_tactics
+from app.services import fm_save, fm_tactics, match_assists
 
 
 def _clubs(save: fm_save.FmSave, game_db: bytes, lang_db: Path) -> dict[str, Any]:
@@ -146,10 +146,11 @@ def _the_rest(save: fm_save.FmSave, game_db: bytes, lang_db: Path) -> dict[str, 
     award_names = fm_save.read_award_names(lang_db)
     transfer_man = save.read("transfer_man.dat")
     try:
-        reports = fm_save.read_match_reports(save.read("match_stats_cfg.dat"))
+        reports, links = match_assists.rolling(save.read("match_stats_cfg.dat"))
     except fm_save.FmSaveError:  # an old save without match reports
-        reports = []
-    return {"nation_names": fm_save.read_nation_names(lang_db), "award_names": award_names,
+        reports, links = [], []
+    return {"rolling_assists": links, "apm_assists": match_assists.highlights(save),
+            "nation_names": fm_save.read_nation_names(lang_db), "award_names": award_names,
             "award_keys": fm_save.read_award_keys(game_db, list(award_names)),
             "award_years": list(fm_save.read_award_history(save.read("award_year_hist_dt.cmt"))),
             "goal_awards": fm_save.read_goal_awards(save.read("award_man.dat")) if "award_man.dat" in save.directory else [],

@@ -358,6 +358,7 @@ class WorldGoal(db.Model):
     fixture_id: Mapped[int] = mapped_column(ForeignKey("fixtures.id"), primary_key=True)
     seq: Mapped[int] = mapped_column(Integer, primary_key=True)  # order in the match
     scorer_uid: Mapped[int | None] = mapped_column(Integer, index=True)  # None when the person is not known
+    assist_uid: Mapped[int | None] = mapped_column(Integer)  # direct match evidence only, null if absent or unknown
     side: Mapped[int] = mapped_column(Integer, nullable=False)  # 0 home, 1 away
     minute: Mapped[int] = mapped_column(Integer, nullable=False)
     added_time: Mapped[int] = mapped_column(Integer, nullable=False)

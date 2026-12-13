@@ -34,7 +34,8 @@ ATTACKING = (0x96, 0x9B)
 DEFENSIVE = 0x97
 HIGHER_REPUTATION = 0xB9
 REPUTATION = {0x3C: "country", 0x3E: "world"}
-RULES = {0x51, 0x52, 0x53, 0x54}  # contract rules: the board's policy, not a target
+BASQUE_ONLY = 0x56
+RULES = {0x51, 0x52, 0x53, 0x54, BASQUE_ONLY}
 STORY_IMPORTANCE = 4  # Preferred and above
 STANDING = 6000  # the clubs whose objectives make news: a first team at least this well known, or a followed one
 ON_COURSE, STRUGGLING, MET, FAILED = "on course", "struggling", "met", "failed"
@@ -151,7 +152,8 @@ def judge(c: Connection, club_uid: int, today: date, *, leagues: set[int] | None
             if rank:
                 status = ON_COURSE if rank == 1 else STRUGGLING
                 fact = f"{name}'s reputation is the {_ordinal(rank)} highest " + ("in its country" if REPUTATION[r["kind"]] == "country" else "in the world")
-        out.append({"side": r["side"], "objective": r["text"], "importance": fm_save.importance_name(r["importance"]),
+        importance = "Club Rule" if r["kind"] == BASQUE_ONLY else fm_save.importance_name(r["importance"])
+        out.append({"side": r["side"], "objective": r["text"], "importance": importance,
                     "weight": r["importance"], "kind": r["kind"], "subject_club_uid": r["subject_club_uid"],
                     "rule": r["kind"] in RULES, "status": status, "fact": fact, "set_on": r["set_on"]})
     return out
@@ -187,7 +189,10 @@ def _target(c: Connection, r, team: int, name: str, season: int, league: int | N
             if decided:
                 status = MET if won == 1 or (r["kind"] != WIN and won == 2) else FAILED if r["kind"] == WIN or won is None else None
                 fact = f"{name}: {'won it' if won == 1 else 'runners-up' if won == 2 else 'did not win it'} ({label})"
-    return {"side": r["side"], "objective": f"{r['text']} ({label})", "importance": fm_save.importance_name(r["importance"]),
+    # 12 Dec 2026: Southampton's dated youth targets show Required at 9 in 2065/66 and 2066/67.
+    youth_required = r["kind"] in (0x79, 0x7B) and r["importance"] == 9
+    importance = "Required" if youth_required else fm_save.importance_name(r["importance"])
+    return {"side": r["side"], "objective": f"{r['text']} ({label})", "importance": importance,
             "weight": r["importance"], "kind": r["kind"], "subject_club_uid": None, "rule": False, "status": status, "fact": fact,
             "set_on": r["set_on"], "due_season": label, "plan": due_season > season}
 

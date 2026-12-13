@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 from pathlib import Path
 
-from sqlalchemy import Table, delete, func, select, text
+from sqlalchemy import Table, and_, case, delete, func, select, text
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
 
@@ -258,10 +258,10 @@ class _SaveReader:
             if club is None:
                 continue
             for seq, o in enumerate(objectives):
-                if o.due is not None:  # a dated target: a season objective or the 5-year plan, with its competition
-                    competition = self.competition_keys.get(o.competition_key) if o.competition_key is not None else None
-                    named = self.competition_names.get(competition)
-                    words = fm_save.target_text(o.kind, named.name if named else None, o.number)
+                competition = self.competition_keys.get(o.competition_key) if o.competition_key is not None else None
+                named = self.competition_names.get(competition) if competition is not None else None
+                if o.due is not None:
+                    words = fm_save.target_text(o.kind, named.name if named else None, o.number, competition_key=o.competition_key)
                     if words is None:
                         self.counts["club_objectives skipped"] += 1
                         continue
@@ -271,12 +271,15 @@ class _SaveReader:
                     continue
                 template = fm_save.OBJECTIVE_TEXTS.get(o.kind)
                 subject = self.club_uid.get(o.club) if o.club is not None else None
-                if template is None or ("{club}" in template and subject not in names) or ("{n}" in template and o.number is None):
+                if (template is None or ("{club}" in template and subject not in names)
+                        or ("{n}" in template and o.number is None) or ("{competition}" in template and not named)):
                     self.counts["club_objectives skipped"] += 1
                     continue
+                league = (named.short_name or named.name) if named else ""
+                words = template.format(club=names.get(subject, ""), n=o.number, competition=league)
                 rows.append({"club_uid": club, "seq": seq, "side": o.side, "kind": o.kind, "importance": o.importance,
-                             "text": template.format(club=names.get(subject, ""), n=o.number), "subject_club_uid": subject,
-                             "number": o.number, "set_on": o.set_on, "due": None, "competition_uid": None, "as_of": self.game_date})
+                             "text": words, "subject_club_uid": subject,
+                             "number": o.number, "set_on": o.set_on, "due": None, "competition_uid": competition, "as_of": self.game_date})
         connection.execute(delete(world.WorldClubObjective.__table__))
         self._put(connection, world.WorldClubObjective, rows, ["club_uid", "seq"])
         self.counts["club_objectives"] = len(rows)
@@ -341,7 +344,7 @@ class _SaveReader:
             connection.execute(text("insert or ignore into nameless (uid) values (:uid)"), nameless)
         used = " ".join(f"and fm_uid not in (select {column} from {table} where {column} is not null)" for table, column in (
             ("player_snapshots", "person_uid"), ("player_seasons", "person_uid"), ("match_players", "person_uid"),
-            ("match_reports", "player_of_the_match_uid"), ("match_reports", "referee_uid"), ("goals", "scorer_uid"),
+            ("match_reports", "player_of_the_match_uid"), ("match_reports", "referee_uid"), ("goals", "scorer_uid"), ("goals", "assist_uid"),
             ("award_places", "person_uid"), ("best_elevens", "person_uid"), ("transfers", "person_uid")))
         result = connection.execute(text(f"delete from people where as_of <= :d and fm_uid in (select uid from nameless) {used}"),
                                     {"d": self.game_date})
@@ -636,7 +639,55 @@ class _SaveReader:
                         "kind": goal.kind,
                     }
                 )
-        self._put(connection, world.WorldGoal, goal_rows, ["fixture_id", "seq"])
+        # A corrected goal at the same sequence number cannot inherit another goal's provider.
+        if goal_rows:
+            goal = world.WorldGoal.__table__
+            insert = sqlite_insert(goal)
+            identity = ("side", "minute", "added_time", "kind", "scorer_uid")
+            same = and_(*(goal.c[k].is_(insert.excluded[k]) for k in identity))
+            changes = {k: insert.excluded[k] for k in identity}
+            changes["assist_uid"] = case((same, goal.c.assist_uid), else_=None)
+            statement = insert.on_conflict_do_update(index_elements=["fixture_id", "seq"], set_=changes)
+            for start in range(0, len(goal_rows), _CHUNK):
+                connection.execute(statement, goal_rows[start:start + _CHUNK])
+            self.counts["goals"] += len(goal_rows)
+
+    def _write_assists(self, connection, played):
+        """Check the complete credited goal list against stored fixtures, including already imported games."""
+        evidence = {}
+        for day, home, away, links in self.parts.get("apm_assists", ()):
+            if day <= self.game_date:
+                evidence.setdefault((day, home, away), set()).add(links)
+        for index, links in self.parts.get("rolling_assists", ()):
+            r = self.parts["match_reports"][index]
+            fixture = _report_fixture(r, played.get((r.fixture_id, r.home.team, r.away.team), []))
+            if not fixture or fixture.date > self.game_date:
+                continue
+            key = fixture.date, self.team_uid.get(r.home.team), self.team_uid.get(r.away.team)
+            if any(s not in self.person_uid or (a is not None and a not in self.person_uid) for _, _, _, s, a in links):
+                continue
+            mapped = tuple((side, minute, added, self.person_uid[s], self.person_uid.get(a))
+                           for side, minute, added, s, a in links)
+            evidence.setdefault(key, set()).add(mapped)
+
+        updates = []
+        for (day, home, away), versions in evidence.items():
+            rows = connection.exec_driver_sql(
+                "select g.fixture_id, g.seq, g.side, g.minute, g.added_time, g.scorer_uid, g.assist_uid "
+                "from fixtures f join goals g on g.fixture_id=f.id where f.date=? and f.home_uid=? and f.away_uid=? "
+                "and g.kind in (0,2)", (day.isoformat(), home, away)).all()
+            by_goal = {tuple(row[2:6]): row for row in rows}
+            if len(by_goal) != len(rows):
+                continue  # same player twice in the same minute
+            valid = [v for v in versions if len(v) == len(rows) and {g[:4] for g in v} == by_goal.keys()]
+            for key, row in by_goal.items():
+                providers = {g[4] for v in valid for g in v if g[:4] == key}
+                if len(providers) == 1 and None not in providers and row.assist_uid is None:
+                    updates.append((providers.pop(), row.fixture_id, row.seq))
+        if updates:
+            connection.exec_driver_sql("update goals set assist_uid=? where fixture_id=? and seq=? and assist_uid is null",
+                                       updates)
+        self.counts["assists added"] += len(updates)
 
     def _write_match_reports(self, connection: Connection) -> None:
         """The game's detailed match reports. A save keeps them only for recent matches, so
@@ -651,6 +702,7 @@ class _SaveReader:
         ids = {(row.date, row.home_uid, row.away_uid): row.id
                for row in connection.execute(select(table.c.id, table.c.date, table.c.home_uid, table.c.away_uid)
                                              .where(table.c.date >= self.game_date - timedelta(days=MATCH_REPORT_DAYS)))}
+        self._write_assists(connection, played)
         report_rows, team_rows, player_rows, shot_rows = {}, [], [], []
         # a match is often stored twice, and one copy can lack the shots: the copies with shots first
         reports = sorted(reports, key=lambda r: not any(p.shot_list for side in (r.home, r.away) for p in side.players))
