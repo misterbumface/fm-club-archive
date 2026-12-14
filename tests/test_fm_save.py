@@ -334,10 +334,11 @@ def _club_record(index: int, name: str, short: str) -> bytes:
 
 
 def _team_record(
-    number: int, club_index: int, fm_uid: int, age: int = 100, own: tuple[str, str] = ("", ""), national: bool = False
+    number: int, club_index: int, fm_uid: int, age: int = 100, own: tuple[str, str] = ("", ""), national: bool = False,
+    after_age: int = 0xFF,
 ) -> bytes:
     return (
-        b"\xff\xff\xff\x00" + bytes([0, int(national), 0]) + bytes([age]) + b"\xff\x04" + struct.pack("<I", club_index + 1)
+        b"\xff\xff\xff\x00" + bytes([0, int(national), 0]) + bytes([age, after_age]) + b"\x04" + struct.pack("<I", club_index + 1)
         + _string(own[0]) + b"\x00" + _string(own[1]) + b"\x00"
         + struct.pack("<II", number, fm_uid) + b"\x07" * 20
     )
@@ -360,6 +361,22 @@ def test_clubs_and_teams_give_names_to_team_numbers():
     assert [fm_save.team_name(teams[n], clubs) for n in (513, 81445, 74366)] == [
         "Arsenal", "Arsenal U21", "Borussia Dortmund U19"
     ]
+
+
+def test_a_team_whose_byte_after_the_age_is_not_ff_is_still_read():
+    """Plateau United's team record has 0f after the age limit; the importer skipped it and 529 others (Georgina, 14 Dec 2026).
+    The loose match is for club teams only: a stray national-looking match with a nonsense number is not taken."""
+    buffer = (
+        b"\x07" * 50 + _club_record(12631, "Plateau United F.C. of Jos", "Plateau Utd")
+        + _team_record(12867, 12631, 5340760, after_age=0x0F)
+        + _team_record(522496, 4000, 124518401, age=0, national=True, after_age=0x00)
+    )
+    clubs = fm_save.read_clubs(buffer)
+    teams = fm_save.read_teams(buffer, clubs)
+
+    assert sorted(teams) == [12867]
+    assert (teams[12867].fm_uid, teams[12867].club_index, teams[12867].age_limit) == (5340760, 12631, None)
+    assert fm_save.team_name(teams[12867], clubs) == "Plateau United F.C. of Jos"
 
 
 def _stage_row(number: int, key: int) -> bytes:

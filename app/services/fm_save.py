@@ -1151,6 +1151,11 @@ _CLUB_HEADER = re.compile(rb"(.{4})(.{4})\2\x00.{4}\xff{4}.{18}(?=[\x01-\x50]\x0
 # A team record starts: ff ff ff 00, 3 bytes, the age limit, ff, a type byte, club index + 1.
 # Then the team's own name and short name (usually empty), the team number and its FM uid.
 _TEAM_HEADER = re.compile(rb"(?=\xff\xff\xff\x00.{3}(.)\xff.(.{4}))", re.DOTALL)
+# The byte after the age limit is ff for most teams but not all: 0f for Plateau United (team 12867) and the other Nigerian
+# league sides, 12, 0e, 00, 0c... for 530 teams in all on the 22 Nov 2064 save (Georgina, 14 Dec 2026; 485 checked against
+# the running game, uid, number and age). A second pass takes any byte there, for club teams of a known club only: the
+# loose pattern also matches noise that reads as national teams with nonsense numbers.
+_TEAM_HEADER_ANY = re.compile(rb"(?=\xff\xff\xff\x00.{3}(.)..(.{4}))", re.DOTALL)
 _TEAM_HEADER_SIZE = 14
 _NATIONAL_FLAG = 5  # 1 for a national team, in the 3 bytes after ff ff ff 00
 NO_AGE_LIMIT = (100, 255)
@@ -1654,10 +1659,16 @@ def read_point_deductions(save: FmSave, teams: dict[int, Team]) -> list[PointDed
 def read_teams(buffer: bytes, clubs: dict[int, Club]) -> dict[int, Team]:
     """Every national team, and every team that belongs to a known club, by team number."""
     teams: dict[int, Team] = {}
-    for match in _TEAM_HEADER.finditer(buffer):
+    for pattern in (_TEAM_HEADER, _TEAM_HEADER_ANY):
+        _read_team_headers(buffer, clubs, teams, pattern, clubs_only=pattern is _TEAM_HEADER_ANY)
+    return teams
+
+
+def _read_team_headers(buffer: bytes, clubs: dict[int, Club], teams: dict[int, Team], pattern: re.Pattern, clubs_only: bool) -> None:
+    for match in pattern.finditer(buffer):
         club_index = struct.unpack("<I", match.group(2))[0] - 1
         national = buffer[match.start() + _NATIONAL_FLAG] == 1
-        if not national and club_index not in clubs:
+        if (national and clubs_only) or (not national and club_index not in clubs):
             continue
         own = _read_string(buffer, match.start() + _TEAM_HEADER_SIZE)
         if own is None:
@@ -1674,7 +1685,6 @@ def read_teams(buffer: bytes, clubs: dict[int, Club]) -> dict[int, Team]:
             number, club_index, fm_uid, None if age in NO_AGE_LIMIT else age, own[0], own_short[0], national,
             reputation, stadium, match.start(),
         )
-    return teams
 
 
 # A team's data come before its header and end: reputation (u16), five u32, a byte,
