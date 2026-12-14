@@ -671,6 +671,9 @@ def _person(connection: Connection, uid: int, published: date) -> dict | None:
     news = moods.news_words(connection, uid, published)
     if news:  # the game's news about him: links with jobs, a board losing patience, pundits naming him, rumoured bids
         row["in_the_news"] = news
+    expected = season_expected(connection, uid, published)
+    if expected:
+        row["this_season_expected"] = expected
     career = q._one(connection, "select count(distinct case when kind = 1 then team_uid end) clubs, "
                                 "sum(case when kind in (1, 2, 3) then starts + substitute_appearances else 0 end) games, "
                                 "sum(case when kind in (1, 2, 3) then goals else 0 end) goals, "
@@ -852,6 +855,35 @@ def pick_writer(outlet: Outlet, rng: random.Random | None = None) -> dict:
     """One of the outlet's writers, at random; the outlet's byline when it has no staff."""
     staff = [writer.as_dict() for writer in outlet.staff]
     return (rng or random).choice(staff) if staff else {"id": None, "name": outlet.byline, "persona": "", "style": "", "quirks": ""}
+
+
+SEASON_EXPECTED_GAMES = 3  # games with the figures before a season line is worth giving
+
+
+def season_expected(connection: Connection, uid: int, published: date) -> dict | None:
+    """His expected figures this season (from 1 July) in the games whose reports gave them (xA and a keeper's on-target xG
+    faced are read since 14 Dec 2026): xG, xA, and for a keeper the expected goals prevented. ``games`` says how many
+    games they cover, so a writer never takes them for the whole season when reports are missing."""
+    start = date(published.year if published.month >= 7 else published.year - 1, 7, 1)
+    row = q._one(connection, "select count(*) games, sum(mp.xg) xg, sum(mp.goals) goals, sum(mp.xa) xa, sum(mp.assists) assists, "
+                             "sum(mp.key_passes) key_passes, count(mp.xg_on_target_faced) kept, "
+                             "sum(case when mp.xg_on_target_faced is not null then mp.xg_on_target_faced - coalesce(mp.goals_conceded, 0) end) xgp, "
+                             "sum(case when mp.xg_on_target_faced is not null then mp.goals_conceded end) conceded "
+                             "from match_players mp join fixtures f on f.id = mp.fixture_id where mp.person_uid = :u and mp.played > 0 "
+                             "and (mp.xa is not null or mp.xg_on_target_faced is not null) and f.date >= :s and f.date <= :p", u=uid, s=start.isoformat(), p=published.isoformat())
+    if not row or (row["games"] or 0) < SEASON_EXPECTED_GAMES:
+        return None
+    out = {"games_with_these_figures": row["games"]}
+    if row["kept"] and row["kept"] >= SEASON_EXPECTED_GAMES:
+        out.update(expected_goals_prevented=f"{row['xgp']:+.2f}", goals_conceded=row["conceded"],
+                   note="expected goals prevented: the expected goals of the shots on target he faced less the goals he let in; "
+                        "above 0, better than an average keeper")
+        return out
+    if (row["xg"] or 0) < 0.5 and (row["xa"] or 0) < 0.5:
+        return None
+    out.update(expected_goals=round(row["xg"] or 0, 2), goals=row["goals"], expected_assists=round(row["xa"] or 0, 2),
+               assists=row["assists"], key_passes=row["key_passes"])
+    return out
 
 
 def _persona(writer: dict) -> str:

@@ -140,6 +140,21 @@ def test_match_reports_make_performance_sending_off_and_smash_and_grab_stories(s
     # 14 Dec 2026: expected assists, and the keeper's expected goals prevented (on-target xG faced less goals conceded)
     assert facts["chance_creators"] == [{"name": "Ken Myers", "team": "Chelsea", "expected_assists": 0.83, "key_passes": 5, "assists": 0}]
     assert facts["goalkeepers"] == [{"name": "Spurs Keeper", "team": "Tottenham", "expected_goals_prevented": "+1.40", "goals_conceded": 0}]
+    from app.services.article_writer import season_expected
+    with small_world.begin() as c:  # two more games each: three games with the figures make a season line
+        for n, day in enumerate(("2063-04-19", "2063-04-26")):
+            fid = c.execute(world.WorldFixture.__table__.insert(), _fixture(day, SPURS, CHELSEA, (0, 2), LEAGUE, 162)).inserted_primary_key[0]
+            c.execute(world.WorldMatchPlayer.__table__.insert(), [
+                _match_player(fid, 0, 0, 95, 6.0, goals_conceded=2, xg_faced=1.0, xg_on_target_faced=0.6),
+                _match_player(fid, 1, 0, MYERS, 7.0, xg=0.4, goals=1, xa=0.5, assists=1, key_passes=3)])
+    with small_world.connect() as c:
+        keeper = season_expected(c, 95, date(2063, 5, 1))
+        creator = season_expected(c, MYERS, date(2063, 5, 1))
+        assert season_expected(c, 96, date(2063, 5, 1)) is None  # one game: no season line
+        assert season_expected(c, MYERS, date(2063, 4, 20)) is None  # two games by then
+    assert keeper["games_with_these_figures"] == 3 and keeper["expected_goals_prevented"] == "-1.40" and keeper["goals_conceded"] == 4
+    assert creator == {"games_with_these_figures": 3, "expected_goals": 3.4, "goals": 2, "expected_assists": 1.83, "assists": 2,
+                       "key_passes": 11}
 
 
 
