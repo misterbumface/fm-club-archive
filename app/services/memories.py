@@ -13,6 +13,11 @@ Three sources, run at the start of every news cycle for its window (app.models.m
    380 games.)
    Each tournament of national teams also leaves each side's verdict (out in the groups as the holders: a poor tournament)
    and each player's (top scorer, a fine or a poor tournament by the ratings).
+   With FM's own replay of a big game (match_replay_shots, accepted replays only), also the moments the save cannot
+   show: a sitter missed by a side that did not win, with the game close; a keeper's great save on one, for a side
+   that did not lose; a winner scored from almost nothing (the curator, 14 Dec 2026). In words, never the xG number:
+   the number stays in the replay rows as the proof. A replay comes after the cycle's memories run, so each run also
+   looks back REPLAY_DAYS for big games whose replay came later.
 2. The cycle's own leads of lasting kinds (titles, relegations, records, awards, sackings, shocks): their headline, a fact
    written by the code.
 3. The published stories: a cheap model reads each new edition and keeps what a story made of a moment that football
@@ -43,6 +48,8 @@ STORY_LINES = 3  # memories at most from one article
 SEMI_FINALS_FROM = 145  # competitions this big (reputation) remember their semi-finals too
 CUP_FROM = 130  # domestic cups this big remember their finals
 CONTINENTAL_FROM = 100
+SITTER, GREAT_CHANCE, FROM_NOTHING = 0.6, 0.45, 0.05  # replay xG: a sitter, a golden chance, a goal from almost nothing
+REPLAY_DAYS = 120  # the match store keeps two or three months; a replay can come this long after the game
 
 # A lead's kind -> the weight of its memory. Only kinds that football remembers after the week is over.
 LEAD_KINDS = {"inquest": 7, "fall": 8, "rise": 7, "club_record": 7, "player_of_the_tournament": 9,
@@ -133,9 +140,13 @@ def _minute(g: dict) -> str:
     return f"{g['minute']}+{g['added_time']}'" if g.get("added_time") else f"{g['minute']}'"
 
 
-def _big_game(k: _Keeper, comp: dict, label: str, round_name: str, f: dict, base: int, final: bool) -> None:
+def _big_game(k: _Keeper, comp: dict, label: str, round_name: str, f: dict, base: int, final: bool, replay_only: bool = False) -> None:
     """The moments of one final or semi-final that football remembers."""
     w = k.w
+    if replay_only:
+        _replay_moments(k, label, round_name, f, base, final)
+        return
+    _replay_moments(k, label, round_name, f, base, final)
     sides = (f["home_uid"], f["away_uid"])
     result = q.result_for(f, f["home_uid"])[2]
     winner_side = 0 if result == "W" else 1 if result == "L" else None
@@ -194,6 +205,74 @@ def _big_game(k: _Keeper, comp: dict, label: str, round_name: str, f: dict, base
                       f"Player of the match in {where}: {game}", base - 2, source)
 
 
+def _replay_moments(k: _Keeper, label: str, round_name: str, f: dict, base: int, final: bool) -> None:
+    """What FM's accepted replay of a big game adds: missed sitters, great saves, a winner from nothing."""
+    w = k.w
+    if not w.rows("select 1 from sqlite_master where type = 'table' and name = 'match_replay_shots'"):
+        return
+    shots = w.rows("select s.* from match_replay_shots s join match_replays r on r.fixture_id = s.fixture_id "
+                   "where s.fixture_id = :f and r.status = 'accepted' order by s.minute, s.added, s.seq", f=f["id"])
+    if not shots:
+        return
+    sides = (f["home_uid"], f["away_uid"])
+    results = [q.result_for(f, sides[0])[2], q.result_for(f, sides[1])[2]]
+    went = {"W": "won", "L": "lost", "D": "drew"}
+    game, day, source = _game_words(w, f), f["date"], f"match:{f['date']}:{f['home_uid']}:{f['away_uid']}"
+    where = f"the {label} final" if final else f"the {label} {round_name.lower()}"
+    goals = [g for g in _goals(w, f) if g["kind"] in (0, 1, 2)]
+    scored, conceded, _ = q.result_for(f, sides[0])
+    close = abs(scored - conceded) <= 1  # a one-goal game, a draw, or one decided on penalties
+
+    def state(shot) -> tuple[int, str]:
+        """The score just before the shot, from the shooting side's view: its margin and the words."""
+        at = (shot["minute"], shot["added"])
+        n = [sum(1 for g in goals if g["side"] == side and (g["minute"], g["added_time"] or 0) < at) for side in (0, 1)]
+        us, them = n[shot["side"]], n[1 - shot["side"]]
+        return us - them, f"{us}-{them}" + ("" if us == them else " up" if us > them else " down")
+
+    def keeper(side: int, minute: int) -> int | None:
+        rows = w.rows("select person_uid, minute_on, minute_off from match_players where fixture_id = :f and side = :s and played = 1 "
+                      "and (start_position = 'GK' or end_position = 'GK')", f=f["id"], s=side)
+        on = [r for r in rows if (r["minute_on"] or 0) <= minute and (not r["minute_off"] or r["minute_off"] >= minute)]
+        return (on or rows or [{"person_uid": None}])[0]["person_uid"]
+
+    missed: dict[int, dict] = {}
+    for shot in shots:
+        if shot["outcome"] == "goal" or shot["xg"] is None or shot["xg"] < GREAT_CHANCE or not shot["person_uid"]:
+            continue
+        margin, words = state(shot)
+        side = shot["side"]
+        if abs(margin) <= 1 and (close or margin == 0) and results[side] != "W":
+            if shot["person_uid"] not in missed or shot["xg"] > missed[shot["person_uid"]]["xg"]:
+                missed[shot["person_uid"]] = dict(shot, words=words)
+        if shot["outcome"] == "saved" and abs(margin) <= 1 and close and results[1 - side] != "L":
+            gk = keeper(1 - side, shot["minute"])
+            if gk and k.person(shot["person_uid"]):
+                chance = "a sitter" if shot["xg"] >= SITTER else "a golden chance"
+                subject = f"person:{gk}"
+                k.add(f"{source}:{subject}:great-save", subject, k.person(gk), day, "big_game",
+                      f"Made a great save from {chance} by {k.person(shot['person_uid'])} in {where} for "
+                      f"{w.name(sides[1 - side])}, who {went[results[1 - side]]}: {game}", base - (2 if final else 4), source)
+    for uid, shot in missed.items():
+        side = shot["side"]
+        chance = "a sitter" if shot["xg"] >= SITTER else "a golden chance"
+        hit = " and hit the woodwork" if shot["outcome"] == "woodwork" else ""
+        subject = f"person:{uid}"
+        k.add(f"{source}:{subject}:missed-chance", subject, k.person(uid), day, "big_game",
+              f"Missed {chance}{hit} at {shot['words']} in {where} for {w.name(sides[side])}, who {went[results[side]]}: {game}",
+              base - (2 if final and results[side] == "L" else 3 if final else 4), source)
+    winner_side = 0 if results[0] == "W" else 1 if results[1] == "W" else None
+    deciding = _deciding_goal(f, _goals(w, f), winner_side) if winner_side is not None else None
+    if deciding is not None and close and deciding["kind"] in (0, 2) and deciding["scorer_uid"]:
+        shot = next((x for x in shots if x["outcome"] == "goal" and x["person_uid"] == deciding["scorer_uid"]
+                     and abs(x["minute"] + x["added"] - deciding["minute"] - (deciding["added_time"] or 0)) <= 1), None)
+        if shot is not None and shot["xg"] is not None and shot["xg"] <= FROM_NOTHING:
+            subject = f"person:{deciding['scorer_uid']}"
+            k.add(f"{source}:{subject}:winner-from-nothing", subject, k.person(deciding["scorer_uid"]), day, "big_game",
+                  f"Scored the winner from almost nothing ({_minute(deciding)}) in {where} for {w.name(sides[winner_side])}: {game}",
+                  base - (2 if final else 3), source)
+
+
 def _edition_games(w, comp_uid: int, decided_on: str) -> list[list[dict]]:
     """An edition's games by stage, in order: from the day after the edition before was decided to this one's day."""
     before = w.rows("select max(decided_on) d from competition_editions where competition_uid = :c and decided_on < :d and decided_on > '1901-01-01'",
@@ -223,8 +302,9 @@ def _last_rounds(stages: list[list[dict]]) -> tuple[list[dict], list[dict] | Non
     return final, third, semis
 
 
-def big_games(k: _Keeper, since: date, until: date) -> None:
-    """Rule 1: the finals and semi-finals of the editions decided in the window, and the tournaments of national teams."""
+def big_games(k: _Keeper, since: date, until: date, replay_only: bool = False) -> None:
+    """Rule 1: the finals and semi-finals of the editions decided in the window, and the tournaments of national teams.
+    replay_only: only what FM's replays add (for the look back over the replays that came after their window)."""
     w = k.w
     big = {uid: comp for uid, comp in w.competitions.items() if _big(comp)}
     if not big:
@@ -251,14 +331,17 @@ def big_games(k: _Keeper, since: date, until: date) -> None:
         loser = next(x for x in _sides(final) if x != winner)
         day, games = str(final[-1]["date"]), "; ".join(_game_words(w, f) for f in final)
         source = f"edition:{e['competition_uid']}:{e['year']}"
-        k.add(f"{source}:club:{winner}:won-final", f"club:{winner}", w.name(winner), day, "final", f"Won the {label} final: {games}", base, source)
-        k.add(f"{source}:club:{loser}:lost-final", f"club:{loser}", w.name(loser), day, "final", f"Lost the {label} final: {games}", base - 2, source)
+        if not replay_only:
+            k.add(f"{source}:club:{winner}:won-final", f"club:{winner}", w.name(winner), day, "final", f"Won the {label} final: {games}", base, source)
+            k.add(f"{source}:club:{loser}:lost-final", f"club:{loser}", w.name(loser), day, "final", f"Lost the {label} final: {games}", base - 2, source)
         for f in final:
-            _big_game(k, comp, label, "Final", f, base, final=True)
+            _big_game(k, comp, label, "Final", f, base, final=True, replay_only=replay_only)
         semis = _last_rounds(stages)[2]
         if (comp.get("reputation") or 0) >= SEMI_FINALS_FROM and semis:
             for f in semis:
-                _big_game(k, comp, label, "Semi-finals", f, base, final=False)
+                _big_game(k, comp, label, "Semi-finals", f, base, final=False, replay_only=replay_only)
+        if replay_only:
+            continue
         _ties(k, comp, label, base, stages, winner)
         if comp.get("scope") == "national_teams":
             _tournament(k, comp, e, label, base, stages, winner)
@@ -710,6 +793,8 @@ def remember(connection: Connection, since: date, until: date, leads: list | Non
     if first and progress:
         progress("Rebuilding historical memories for the writers")
     big_games(k, date(1901, 1, 2) if first else since, until)
+    if not first:  # the replays that came after their game's window (the keys keep each memory once)
+        big_games(k, max(date(1901, 1, 2), date.fromordinal(since.toordinal() - REPLAY_DAYS)), since, replay_only=True)
     seasons(k, date(1901, 1, 2) if first else since, until)
     firsts(k, date(1901, 1, 2) if first else since, until)
     heavy_defeats(k, date(1901, 1, 2) if first else since, until)

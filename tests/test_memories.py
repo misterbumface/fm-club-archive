@@ -212,3 +212,35 @@ def test_a_nation_ref_is_filed_under_its_team():
     assert memories._subject(f"nation:{SPAIN}") == f"club:{SPAIN}"
     assert memories._subject(f"person:{VALERA}") == f"person:{VALERA}"
     assert memories._subject("competition:1") is None and memories._subject("nation:x") is None
+
+
+def test_a_replay_that_comes_after_the_final_adds_its_moments_in_words(euro):
+    """FM's replay of a final (the curator, 14 Dec 2026): a sitter missed by the losers in a close game, the keeper's save
+    on one, a winner from almost nothing. The replay comes after the cycle's memories ran: the next run looks back."""
+    keeper = 5
+    with db.engines[world.BIND].connect() as c:
+        memories.remember(c, date(2064, 7, 10), date(2064, 7, 20))
+    assert not Memory.query.filter(Memory.key.like("%missed-chance")).count()
+    with db.engines[world.BIND].begin() as c:
+        c.execute(world.WorldPerson.__table__.insert(), [_row(world.WorldPerson, fm_uid=keeper, name="Iker Guardian", reputation_world=7000)])
+        c.execute(world.WorldMatchPlayer.__table__.insert(), [_row(world.WorldMatchPlayer, fixture_id=20, side=0, seq=1, person_uid=keeper,
+                                                                   played=1, start_position="GK", end_position="GK", minute_on=0, minute_off=0)])
+        c.execute(world.WorldMatchReplay.__table__.insert(), [{"fixture_id": 20, "status": "accepted"}])
+        shot = dict(fixture_id=20, added=0, xg_ambiguous=0, header_likely=0, clear_cut=0)
+        c.execute(world.WorldMatchReplayShot.__table__.insert(), [
+            dict(shot, seq=1, minute=100, side=1, person_uid=ROMERO, outcome="saved", xg=0.7),  # at 1-1
+            dict(shot, seq=2, minute=104, side=1, person_uid=JACQUET, outcome="missed", xg=0.2),  # not a big chance
+            dict(shot, seq=3, minute=108, side=0, person_uid=VALERA, outcome="goal", xg=0.03),  # the winner
+        ])
+    with db.engines[world.BIND].connect() as c:
+        memories.remember(c, date(2064, 7, 20), date(2064, 8, 1))
+    lines = {m.key.rsplit(":", 1)[1]: (m.subject, m.line) for m in Memory.query.filter(Memory.kind == "big_game").all()}
+    final = "Spain 2-1 after extra time Belgium"
+    where = "the European Football Championship 2064 final"
+    assert lines["missed-chance"] == (f"person:{ROMERO}", f"Missed a sitter at 1-1 in {where} for Belgium, who lost: {final}")
+    assert lines["great-save"] == (f"person:{keeper}", f"Made a great save from a sitter by Bran Romero in {where} for Spain, who won: {final}")
+    assert lines["winner-from-nothing"] == (f"person:{VALERA}", f"Scored the winner from almost nothing (108') in {where} for Spain: {final}")
+    assert not any("xG" in line or "0." in line for _, line in lines.values())  # words, never the number
+    assert Memory.query.filter(Memory.subject == f"person:{JACQUET}", Memory.key.like("%missed-chance")).count() == 0
+    with db.engines[world.BIND].connect() as c:  # once only
+        assert memories.remember(c, date(2064, 8, 1), date(2064, 8, 10)) == 0
