@@ -18,6 +18,9 @@ store. This app never runs the harness. It only:
    kept: the match can be asked for again. "no_replay" (the store kept only the report) is kept, so it is not asked for
    again. An answer that comes after the deadline is read at the next cycle and
    never rewrites an article already published.
+4. besides the stories' matches, asks for every senior match of the followed clubs played in the cycle's days (the
+   coverage Georgina proposed, 14 Dec 2026): never youth or reserve teams, never a bulk run over the league.
+5. keeps an accepted answer's live text commentary (match_commentary) beside its replay, for the match pages.
 
 Nothing happens when the archive's settings name no tool folder (``matchlab_dir`` in archive.json).
 The save stays the authority: the tool checks every replay against the save's score, scorers and minutes, and only
@@ -51,6 +54,7 @@ PENDING_KEY = "matchlab_capture_pending"
 ASKED_KEY = "matchlab_asked"  # the requests this archive sent and has no answer for yet: {file name: request id}
 ASKED_DAYS = 30  # a request with no answer after this long is forgotten (the match can be asked for again)
 LAUNCHER = "matchlab"  # the tool's own start script, in its folder
+COMMENTARY_FORMAT = "fm-archive-commentary/1"
 
 
 def tool_dir() -> Path | None:
@@ -78,7 +82,7 @@ def ensure_tables() -> None:
     """The two replay tables. The app makes new tables at the first import of a new version (save_import.create_tables);
     until then a cycle makes its own."""
     engine = db.engines[world_models.BIND]
-    for model in (world_models.WorldMatchReplay, world_models.WorldMatchReplayShot):
+    for model in (world_models.WorldMatchReplay, world_models.WorldMatchReplayShot, world_models.WorldMatchCommentary):
         model.__table__.create(engine, checkfirst=True)
         for index in model.__table__.indexes:
             index.create(engine, checkfirst=True)
@@ -234,9 +238,28 @@ def known_status(connection, fixture_id: int) -> str | None:
     return row[0] if row else None
 
 
-def prepare(leads, until: date, progress=log.info, wait: float = REPLAY_WAIT) -> dict:
-    """Ask the tool for the replays of the chosen stories' matches, and keep the answers. Never raises.
-    Returns counts for the log: asked, accepted, rejected, unavailable, late."""
+def covered_fixtures(connection, since: date | None, until: date) -> list[dict]:
+    """The played matches of the followed clubs' senior teams (no age limit; the club's best-known such team) after
+    since and up to until, oldest first. Nothing without a since: the first cycle does not reach back."""
+    from app.services.story_leads import followed_clubs
+
+    if since is None:
+        return []
+    out = []
+    for club in followed_clubs():
+        team = connection.execute(text("select fm_uid from teams where club_uid = :c and age_limit is null "
+                                       "order by reputation desc limit 1"), {"c": club}).first()
+        if team is None:
+            continue
+        out += [dict(r) for r in connection.execute(text(
+            "select id, date, home_uid, away_uid from fixtures where (home_uid = :t or away_uid = :t) and date > :s and date <= :u "
+            "and home_goals is not null order by date, id"), {"t": team[0], "s": since.isoformat(), "u": until.isoformat()}).mappings()]
+    return out
+
+
+def prepare(leads, until: date, progress=log.info, wait: float = REPLAY_WAIT, since: date | None = None) -> dict:
+    """Ask the tool for the replays of the chosen stories' matches and of the followed clubs' senior matches since the
+    last cycle, and keep the answers. Never raises. Returns counts for the log: asked, accepted, rejected, unavailable, late."""
     counts = {"asked": 0, "accepted": 0, "rejected": 0, "no_replay": 0, "unavailable": 0, "late": 0}
     tool = tool_dir()
     if tool is None:
@@ -253,6 +276,11 @@ def prepare(leads, until: date, progress=log.info, wait: float = REPLAY_WAIT) ->
                     wanted[fixture["id"]] = fixture
                 if len(wanted) >= MAX_MATCHES:
                     break
+            for fixture in covered_fixtures(connection, since, until):  # the stories' matches come first
+                if len(wanted) >= MAX_MATCHES:
+                    break
+                if fixture["id"] not in wanted and known_status(connection, fixture["id"]) is None:
+                    wanted[fixture["id"]] = fixture
         if not wanted:
             return counts
         save = read_archive_settings(ARCHIVE_DIR).save_file
@@ -354,6 +382,7 @@ def keep_answer(answer: dict) -> str:
         facts = answer.get("facts") or {}
         team_xg = facts.get("team_xg") or [None, None]
         pitch = answer.get("pitch") or {}
+        connection.execute(text("delete from match_commentary where fixture_id = :f"), {"f": fixture})
         connection.execute(text("delete from match_replay_shots where fixture_id = :f"), {"f": fixture})
         connection.execute(text("delete from match_replays where fixture_id = :f"), {"f": fixture})
         connection.execute(world_models.WorldMatchReplay.__table__.insert(), [{
@@ -377,7 +406,34 @@ def keep_answer(answer: dict) -> str:
                      "assist_reason": (s["assist_reason"] or "")[:200] or None} for s in facts.get("shots") or []]
             if rows:
                 connection.execute(world_models.WorldMatchReplayShot.__table__.insert(), rows)
+            commentary = answer.get("commentary")
+            if isinstance(commentary, dict) and commentary.get("format") == COMMENTARY_FORMAT and commentary.get("entries") \
+                    and commentary.get("fixture_id") == fixture:
+                connection.execute(world_models.WorldMatchCommentary.__table__.insert(), [{
+                    "fixture_id": fixture, "format": COMMENTARY_FORMAT, "version": str(commentary.get("version") or "")[:200],
+                    "seed": commentary.get("seed"), "score": commentary.get("score"), "penalties": commentary.get("penalties"),
+                    "aggregate": (commentary.get("aggregate") or None) and str(commentary["aggregate"])[:200],
+                    "entries": commentary["entries"], "answered_at": answer.get("answered")}])
+            elif answer.get("commentary_error"):
+                log.warning("replay %s: no commentary (%s)", fixture, str(answer["commentary_error"])[:200])
     return status
+
+
+def commentary(connection, fixture_id: int) -> dict | None:
+    """The match page's live text commentary, or None: {version, score, penalties, aggregate, entries (oldest first)}.
+    Shown only beside an accepted replay."""
+    if not _have_tables(connection) or not connection.execute(text(
+            "select count(*) from sqlite_master where type = 'table' and name = 'match_commentary'")).scalar():
+        return None
+    row = connection.execute(text("select c.* from match_commentary c join match_replays r on r.fixture_id = c.fixture_id "
+                                  "where c.fixture_id = :f and r.status = 'accepted'"), {"f": fixture_id}).mappings().first()
+    if row is None:
+        return None
+    out = dict(row)
+    for key in ("score", "penalties", "entries"):
+        if isinstance(out[key], str):
+            out[key] = json.loads(out[key])
+    return out
 
 
 # -- facts for the writers and the fact checker --------------------------------------------------------------------

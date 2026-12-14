@@ -336,3 +336,72 @@ def test_before_the_tables_exist_the_notebook_and_the_checker_go_on_without_repl
             {"sentence": "S.", "kind": "goal_kind", "player": "Sam Scorer", "shot": "header"}).verdict == "unknown"
     match_replays.ensure_tables()
     assert match_replays.keep_answer(_answer(small_world)) == "accepted"
+
+
+def _commentary(fixture_id=15, version="commentary 0.8"):
+    return {"format": "fm-archive-commentary/1", "version": version, "seed": 7, "fixture_id": fixture_id, "home": "Chelsea",
+            "away": "Liverpool", "score": [2, 0], "penalties": None, "aggregate": None, "checks": [],
+            "entries": [{"order": 0, "minute": "Pre", "period": "pre_match", "kind": "build_up", "side": None, "score": [0, 0],
+                         "penalties": None, "text": "Chelsea line up in a 4-3-3."},
+                        {"order": 1, "minute": "10'", "period": "first_half", "kind": "goal", "side": 0, "score": [1, 0],
+                         "penalties": None, "text": "GOAL! Chelsea 1-0 Liverpool."}]}
+
+
+def test_an_accepted_answer_keeps_its_commentary_for_the_match_page(small_world, tool):
+    _season(small_world)
+    match_replays.keep_answer(_answer(small_world, commentary=_commentary()))
+    with small_world.connect() as c:
+        shown = match_replays.commentary(c, 15)
+        assert shown["version"] == "commentary 0.8" and shown["score"] == [2, 0]
+        assert [e["kind"] for e in shown["entries"]] == ["build_up", "goal"]
+    # a newer answer replaces it; a failed attempt leaves the accepted replay and its commentary alone
+    match_replays.keep_answer(_answer(small_world, commentary=_commentary(version="commentary 0.9")))
+    match_replays.keep_answer(_answer(small_world, "rejected"))
+    with small_world.connect() as c:
+        assert match_replays.commentary(c, 15)["version"] == "commentary 0.9"
+        assert c.exec_driver_sql("select count(*) from match_commentary").scalar() == 1
+    # an answer without commentary, or with one for another match or format, keeps the replay and no commentary
+    for bad in (None, _commentary(fixture_id=9), dict(_commentary(), format="other/1")):
+        match_replays.keep_answer(_answer(small_world, commentary=bad, commentary_error="refused" if bad is None else None))
+        with small_world.connect() as c:
+            assert _status(small_world) == "accepted" and match_replays.commentary(c, 15) is None
+
+
+def test_a_rejected_replay_shows_no_commentary(small_world, tool):
+    _season(small_world)
+    match_replays.keep_answer(_answer(small_world, "rejected", commentary=_commentary()))
+    with small_world.connect() as c:
+        assert match_replays.commentary(c, 15) is None
+        assert c.exec_driver_sql("select count(*) from match_commentary").scalar() == 0
+
+
+def test_the_followed_clubs_senior_matches_since_the_last_cycle_are_asked_for(small_world, tool, monkeypatch):
+    """Georgina's coverage (14 Dec 2026): every senior match of the followed club, not only the stories' matches."""
+    _season(small_world)
+    from app.services import story_leads
+    monkeypatch.setattr(story_leads, "followed_clubs", lambda: (CHELSEA,))
+    with small_world.connect() as c:
+        covered = match_replays.covered_fixtures(c, date(2063, 8, 15), UNTIL)
+        # Chelsea's games of 17, 24 and 31 August; not 10 August (before the last cycle), not other clubs' games
+        assert [str(f["date"]) for f in covered] == ["2063-08-17", "2063-08-24", "2063-08-31"]
+        assert all(CHELSEA in (f["home_uid"], f["away_uid"]) for f in covered)
+        assert match_replays.covered_fixtures(c, None, UNTIL) == []
+    monkeypatch.setattr(match_replays.subprocess, "Popen", lambda *a, **k: None)
+    counts = match_replays.prepare([], UNTIL, wait=0, since=date(2063, 8, 15))
+    assert counts["asked"] == 3
+    requests = sorted(p.name for p in (tool / "exchange" / "requests").glob("*.json"))
+    assert len(requests) == 3
+    # an accepted one is not asked for again
+    monkeypatch.setattr(story_leads, "followed_clubs", lambda: ())
+    assert match_replays.prepare([], UNTIL, wait=0, since=date(2063, 8, 15))["asked"] == 0
+
+
+def test_a_youth_team_of_the_followed_club_is_not_covered(small_world, tool, monkeypatch):
+    _season(small_world)
+    from app.services import story_leads
+    monkeypatch.setattr(story_leads, "followed_clubs", lambda: (CHELSEA,))
+    with small_world.begin() as c:
+        c.execute(world.WorldTeam.__table__.update().where(world.WorldTeam.__table__.c.fm_uid == CHELSEA).values(age_limit=21))
+        c.execute(world.WorldTeam.__table__.update().where(world.WorldTeam.__table__.c.fm_uid == 2000292640).values(reputation=1))
+    with small_world.connect() as c:
+        assert match_replays.covered_fixtures(c, date(2063, 8, 15), UNTIL) == []

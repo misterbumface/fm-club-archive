@@ -493,6 +493,26 @@ class WorldMatchReplayShot(db.Model):
     assist_reason: Mapped[str | None] = mapped_column(String(200))
 
 
+class WorldMatchCommentary(db.Model):
+    """The live text commentary of one accepted replay (fm-archive-commentary/1), written by the replay tool from the
+    replay's events and the save. The events, scores, minutes and numbers in it come from the data; the words are
+    free colour (the curator, 14 Dec 2026): a match page may show it, a writer must not quote it as a fact. A newer
+    answer for the same match replaces it; it never outlives its accepted replay."""
+
+    __bind_key__ = BIND
+    __tablename__ = "match_commentary"
+
+    fixture_id: Mapped[int] = mapped_column(ForeignKey("match_replays.fixture_id"), primary_key=True)
+    format: Mapped[str] = mapped_column(String(40), nullable=False)
+    version: Mapped[str] = mapped_column(String(200), nullable=False)  # the generator, for a rewrite when it changes
+    seed: Mapped[int | None] = mapped_column(Integer)  # the phrase choice is seeded: the same version gives the same text
+    score: Mapped[list | None] = mapped_column(JSON)  # [home, away] after extra time when there was some
+    penalties: Mapped[list | None] = mapped_column(JSON)  # [home, away] in a shoot-out, else None
+    aggregate: Mapped[str | None] = mapped_column(String(200))  # a second leg's aggregate, in words
+    entries: Mapped[list] = mapped_column(JSON, nullable=False)  # oldest first: order, minute, period, kind, side, score, penalties, text
+    answered_at: Mapped[str | None] = mapped_column(String(25))
+
+
 class WorldMatchPlayer(db.Model):
     """One squad member's line in a match report (fm_save.MatchPlayer)."""
 
