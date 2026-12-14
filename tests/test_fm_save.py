@@ -973,6 +973,23 @@ def test_a_person_number_before_two_doubled_values_takes_the_one_between_its_nei
     assert fm_save._person_rows(game_db)[100][0] == 2002827191
 
 
+def test_a_person_between_neighbours_far_apart_still_takes_the_uid_between_them():
+    # Jamal Musiala's number 19210 stands before three doubled values; his neighbours' rows are 13 310 bytes apart, past
+    # the old 12 000 cap, and 405 goals lost their scorer (Georgina, 15 Dec 2026)
+    row = lambda number, uid, mark=b"\x10": struct.pack("<III", number, uid, uid) + mark + b"\x07" * 17  # noqa: E731
+    game_db = (row(19210, 120591360, b"\x02") + b"\x07" * 80_000 + row(19208, 2000000098) + row(19209, 2000000099)
+               + b"\x07" * 6_600 + row(19210, 28124579, b"\x02") + b"\x07" * 6_600 + row(19211, 2000000101)
+               + row(19212, 2000000102))
+    assert fm_save._person_rows(game_db)[19210][0] == 28124579
+
+
+def test_a_uid_within_one_of_its_own_number_is_counting_bytes_not_a_person():
+    # 00 00 02 00 after 131071 read as number 131071, uid 131072 twice: the archive had a "Khalili Morlock" with uid 131072
+    game_db = (b"\x07" * 30 + struct.pack("<III", 131071, 131072, 131072) + b"\x02" + b"\x07" * 30
+               + struct.pack("<III", 131071, 2002115435, 2002115435) + b"\x02" + b"\x07" * 30)
+    assert fm_save._person_rows(game_db)[131071][0] == 2002115435
+
+
 def test_an_old_history_row_with_a_placeholder_season_is_labelled_by_its_year():
     world_cup = fm_save.CompetitionSeason(1, 1930, None, (1,), date(1930, 7, 30), season=(2000, 2000))
     old_league = fm_save.CompetitionSeason(2, 1981, None, (1,), None, season=(1999, 2000))

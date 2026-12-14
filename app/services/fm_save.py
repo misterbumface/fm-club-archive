@@ -2196,7 +2196,11 @@ def read_person_numbers(game_db: bytes) -> dict[int, int]:
 
 
 _DOUBLED_ID = re.compile(rb"(?=(.{4})(.{4})\2)", re.DOTALL)
-_NEIGHBOUR_SPAN = 8 * 1500  # bytes between the rows of a person's neighbours when the person's row lies between them
+# bytes between the rows of a person's neighbours when the person's row lies between them. 12 000 left Musiala (19210),
+# Charlie Wiggett (19202) and Dominic Solanke (20237) without a uid and 421 goals without a scorer (Georgina, 15 Dec
+# 2026). Checked against the running game's people list on the 22 Nov 2064 save: 65 536 adds 61 people, all right, and
+# changes none; with no cap 153 of 342 additions cannot be checked.
+_NEIGHBOUR_SPAN = 65_536
 _RECORD_REACH = 1500  # a full person record's birth date is this close before its person row
 # Some staff records are longer (Aster Vranckx's name block is 1 558 bytes before his row): a person
 # still without a name may take one from this far back, with a birth date that no one else has.
@@ -2213,6 +2217,12 @@ class PersonName:
     birth_date: date | None = None
 
 
+def _noise(number: int, uid: int) -> bool:
+    """A "uid" within 1 of its own number is a run of counting bytes (00 00 02 00 00 00 02 00 after 131071), not a
+    person: no one in the running game has one (15 Dec 2026; it gave the archive a "Khalili Morlock" with uid 131072)."""
+    return abs(uid - number) <= 1
+
+
 def _person_rows(game_db: bytes, weak: set[int] | None = None) -> dict[int, tuple[int, int]]:
     """Person number -> (FM uid, position of the row), from both rules; ``weak`` collects the numbers
     found by the doubled-value rules alone (no run of neighbours, no player record).
@@ -2224,13 +2234,14 @@ def _person_rows(game_db: bytes, weak: set[int] | None = None) -> dict[int, tupl
     """
     trusted: dict[int, tuple[int, int]] = {}
     for number, uid in read_person_numbers(game_db).items():
-        trusted[number] = (uid, -1)
+        if not _noise(number, uid):
+            trusted[number] = (uid, -1)
     taken = {uid for uid, _ in trusted.values()}
     by_number: dict[int, set[int]] = {}
     by_uid: dict[int, set[int]] = {}
     positions: dict[tuple[int, int], int] = {}
     for position, number, uid in _doubled_values(game_db, first_below=_MAX_PERSON, second_between=(1000, _MAX_UID), distinct=True):
-        if number == 0:
+        if number == 0 or _noise(number, uid):
             continue
         positions.setdefault((number, uid), position)
         by_number.setdefault(number, set()).add(uid)
