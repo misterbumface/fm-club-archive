@@ -764,20 +764,43 @@ def read_name_tables(buffer: bytes, min_entries: int = 100) -> NameTables:
 _BLOCK_SLIP = 14  # bytes: how far past the true block a shape match can lie
 
 
+def _whole_block(buffer: bytes, block: int) -> bool:
+    """Position ratings before the block, a body in the game's range and every attribute byte 1-100 (the shape test
+    asks for 3-100, so a true block with an attribute stored below 3 passes here only)."""
+    if block < 0 or read_positions(buffer, block) is None:
+        return False
+    body = read_body(buffer, block)
+    return (140 <= body["height_cm"] <= 215 and 45 <= body["weight_kg"] <= 140
+            and all(1 <= buffer[block + offset] <= 100 for offset in ATTRIBUTE_OFFSETS.values()))
+
+
 def player_blocks(buffer: bytes) -> list[int]:
     """The attribute blocks of players: each stands just after its position ratings.
 
     A block's shape can also match a few bytes inside the true block (148 of 48 781 players
     in one 2063 save), which then ended the true one early or stood alone when the true one
     failed the shape test (an attribute stored below 3). Such a match moves back to the
-    ratings before it."""
+    ratings before it.
+
+    The bytes a few places inside a block can pass as ratings too (14 Dec 2026: 12 of 47 150 players in the 22 Nov 2064
+    save, Tom Alon read as 142 cm, not 184, from 7 bytes too late). So a match moves back to the earliest whole block
+    (_whole_block) within reach, and of two blocks closer than that the later is the slipped one. Checked against the
+    live game: exactly those 12 players changed, each to the game's height."""
     found = set()
     for block in find_attribute_blocks(buffer):
-        if read_positions(buffer, block) is None:
-            block = next((block - back for back in range(1, _BLOCK_SLIP + 1) if read_positions(buffer, block - back)), None)
-        if block is not None:
-            found.add(block)
-    return sorted(found)
+        whole = next((block - back for back in range(_BLOCK_SLIP, -1, -1) if _whole_block(buffer, block - back)), None)
+        if whole is None and read_positions(buffer, block) is None:
+            whole = next((block - back for back in range(1, _BLOCK_SLIP + 1) if read_positions(buffer, block - back)), None)
+        elif whole is None:
+            whole = block
+        if whole is not None:
+            found.add(whole)
+    blocks: list[int] = []
+    for block in sorted(found):
+        if blocks and block - blocks[-1] <= _BLOCK_SLIP:
+            continue
+        blocks.append(block)
+    return blocks
 
 
 def player_rows(buffer: bytes, blocks: list[int] | None = None) -> Iterator[tuple[int, int, int]]:

@@ -121,6 +121,25 @@ def test_reads_attributes_height_weight_and_dates_from_a_record():
     assert fm_save.read_positions(record, FINISHING) == STEFANESCU and fm_save.read_feet(record, FINISHING) == (13, 20)
 
 
+def test_a_match_inside_a_block_that_passes_as_ratings_moves_back_to_the_whole_block(monkeypatch):
+    # Tom Alon, 22 Nov 2064: the true block had an attribute stored as 1, so only a match 7 bytes inside it passed the
+    # shape test, and the bytes before that match looked like ratings too; he was read as 142 cm, not 184.
+    record = bytearray(_player_record({"Dribbling": 1}, 2002418594, date(2040, 1, 1)))
+    record[FINISHING + 7 + fm_save.POSITION_OFFSET:FINISHING + 7 + fm_save.POSITION_OFFSET + 15] = bytes([15] * 15)
+    buffer = b"\x01" * 50 + bytes(record)
+    true_block = 50 + FINISHING
+    monkeypatch.setattr(fm_save, "find_attribute_blocks", lambda data: iter([true_block + 7]))
+    assert fm_save.player_blocks(buffer) == [true_block]
+
+
+def test_of_two_blocks_a_few_bytes_apart_the_earlier_is_kept(monkeypatch):
+    buffer = b"\x01" * 50 + _player_record({}, 2002827825, date(2040, 1, 1))
+    true_block = 50 + FINISHING
+    monkeypatch.setattr(fm_save, "_whole_block", lambda data, block: block in (true_block, true_block + 2))
+    monkeypatch.setattr(fm_save, "find_attribute_blocks", lambda data: iter([true_block, true_block + 2]))
+    assert fm_save.player_blocks(buffer) == [true_block]
+
+
 def test_a_shape_match_inside_a_block_moves_back_to_the_position_ratings(monkeypatch):
     buffer = b"\x01" * 50 + _player_record({}, 2000000001, date(2036, 5, 16))
     true_block = 50 + FINISHING
