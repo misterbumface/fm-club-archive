@@ -117,7 +117,7 @@ def test_the_notebook_gives_the_build_up_and_never_an_unproven_xg_split(small_wo
     goal = facts["goals"][0]
     assert goal["scorer"] == "Sam Scorer" and goal["minute"] == "45+1" and goal["header"] == "likely"
     assert "xg" not in goal and goal["chance_xg"].startswith("0.8 for 2 attempts")
-    assert goal["delivery"] == {"kind": "cross", "by": "Sam Scorer", "from_the": "left", "metres_from_goal_line": 15}
+    assert goal["delivery"] == {"kind": "cross from the wing", "by": "Sam Scorer", "from_the": "left", "metres_from_goal_line": 15}
     # a save, then the team kept the ball and crossed it (Slovakia 7-0 San Marino): not a rebound
     assert "rebound" not in goal and goal["after_a_save"]["after"] == "a save" and goal["from_a"] == "corner"
     # the saved attempt shares the group with the goal: the best chance not scored is the home side's 0.35
@@ -429,3 +429,12 @@ def test_the_editors_best_unprinted_matches_are_asked_for_and_youth_never(small_
     monkeypatch.setattr(match_replays.subprocess, "Popen", lambda *a, **k: None)
     counts = match_replays.prepare(printed, UNTIL, wait=0, candidates=candidates)
     assert counts["asked"] == 1 + len(match_replays.important_unprinted(small_world.connect(), candidates, printed, UNTIL))
+
+
+def test_a_cross_is_told_as_a_viewer_saw_it():
+    """Roseiro to Greberg (2 Nov 2064): the game counts it as a cross, its text says he fed the ball through."""
+    words = match_replays.delivery_words
+    assert words({"kind": "cross", "from_along_m": 78.5, "from_left_m": 20.8}, 105.0) == "ball into the area"
+    assert words({"kind": "cross", "from_along_m": 80.0, "from_left_m": -30.0}, 105.0) == "cross from the wing"
+    assert words({"kind": "cross", "from_along_m": 99.0, "from_left_m": 15.0}, 105.0) == "cross from near the byline"
+    assert words({"kind": "pass", "from_along_m": 80.0, "from_left_m": 0.0}, 105.0) == "pass"

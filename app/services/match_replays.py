@@ -483,6 +483,24 @@ class _Names:
         return self.people[uid]
 
 
+BYLINE_M, WING_M = 8, 25  # a cross from this close to the goal line, or from this far from the middle, is a cross as people see it
+
+
+def delivery_words(delivery: dict, length: float) -> str:
+    """The last ball's kind as a viewer would call it. The game counts every ball into the box from a wide area as a
+    completed cross (its own cross count agrees with the replay's on 8,279 of 8,279 player rows), but its text says
+    "feeds the ball through" for a low one from the corner of the box (Roseiro to Greberg, Atletico Pamplona 2-1 Real
+    Madrid, 2 Nov 2064: 26 m out, 21 m left of centre)."""
+    if delivery.get("kind") != "cross":
+        return delivery.get("kind")
+    along, left = delivery.get("from_along_m"), delivery.get("from_left_m")
+    if along is not None and length - along <= BYLINE_M:
+        return "cross from near the byline"
+    if left is not None and abs(left) >= WING_M:
+        return "cross from the wing"
+    return "ball into the area"
+
+
 def _have_tables(connection) -> bool:
     return connection.execute(text("select count(*) from sqlite_master where type = 'table' and name in "
                                    "('match_replays', 'match_replay_shots')")).scalar() == 2
@@ -544,7 +562,7 @@ def _notebook_facts(connection, fixture_id: int, names) -> dict | None:
             line["assist"] = names.person(g["assist_uid"])
         delivery = g.get("delivery")
         if delivery:
-            line["delivery"] = {"kind": delivery["kind"], "by": names.person(delivery["from_uid"]),
+            line["delivery"] = {"kind": delivery_words(delivery, length), "by": names.person(delivery["from_uid"]),
                                 "from_the": side_word(delivery.get("from_left_m")),
                                 "metres_from_goal_line": round(length - delivery["from_along_m"]) if delivery.get("from_along_m") is not None else None}
         rebound = g.get("rebound")
@@ -572,7 +590,7 @@ def _notebook_facts(connection, fixture_id: int, names) -> dict | None:
         "how_to_use": ("Numbers only as given here. header \"likely\" is the replay's inference, not a fact: say it with a "
                        "qualifier (\"appeared to head it in\") or leave it out; no header field means the replay does not "
                        "show the body part, not a shot with the foot. No assist means the replay does not show who gave "
-                       "the ball: do not name one. A delivery is the scorer's last ball, from a team-mate. A chance_xg is "
+                       "the ball: do not name one. A delivery is the scorer's last ball, from a team-mate; its kind is how a viewer saw it (a ball into the area is low or from the edge of the box: not a cross from the wing). A chance_xg is "
                        "shared by attempts close together: never give one attempt its own value. after_a_save is not a "
                        "rebound."),
     }
