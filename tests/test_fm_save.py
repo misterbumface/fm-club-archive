@@ -658,6 +658,21 @@ def test_season_stats_come_in_groups_with_the_kind_of_competition():
     assert (next_season.appearances, next_season.substitute_appearances) == (26, 1)
 
 
+def test_a_short_player_record_still_gives_its_statistics_group():
+    """2002396887's birth date is 80 bytes before his person row; the 100-byte cutoff dropped his 28 seasons (Georgina,
+    14 Dec 2026). 40 bytes is still too short to trust."""
+    names = struct.pack("<I", 9) + b"\x00" + struct.pack("<I", 8) + b"\x00" + struct.pack("<I", 9) + b"\x00" * 5
+    stats = [[]] * 14525 + [[fm_save.SeasonStats(988, 22, 2051, fm_save.LEAGUE, *[1] * 12)]]
+    tables = fm_save.NameTables(first={9: "Pedro"}, last={8: "Gomes"}, common={})
+
+    def record(gap: int) -> bytes:
+        return (struct.pack("<I", 14525) + b"\x05" * 17 + names + struct.pack("<HH", 137, 2031) + b"\xff"
+                + b"\x05" * (gap - 5) + struct.pack("<III", 402195, 2002396887, 2002396887) + b"\x10\x00" + b"\x01" * 16)
+
+    assert fm_save.read_stat_groups(b"\x07" * 60 + record(80), stats, tables) == {2002396887: 14525}
+    assert fm_save.read_stat_groups(b"\x07" * 60 + record(40), stats, tables) == {}
+
+
 def test_a_player_record_holds_its_statistics_group_before_the_birth_date():
     names = struct.pack("<I", 9) + b"\x00" + struct.pack("<I", 8) + b"\x00" + struct.pack("<I", 9) + b"\x00" * 5
     record = (struct.pack("<I", 69350) + b"\x05" * 17 + names + struct.pack("<HH", 137, 2031) + b"\xff"

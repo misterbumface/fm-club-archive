@@ -2505,6 +2505,10 @@ _STATS_HEADER = 8
 _STATS_RECORD = 152
 _STATS_GROUP_OFFSET = -40  # the group number sits 40 bytes before a player's marked birth date
 _MIN_PLAYER_RECORD = 100  # a player's birth date lies further than this before the person row
+# For the statistics group a shorter record is enough: the running game keeps each player's group (person -0x54), and
+# on the 22 Nov 2064 save a cutoff of 60 adds 1,261 links (two of Georgina's owners at 96 and 80 bytes among them), all
+# equal to the game's, and changes none. Below 60 two people claim some groups and both are dropped (14 Dec 2026).
+_MIN_STATS_RECORD = 60
 _YOUNGEST, _OLDEST = 14, 45  # ages at which a player has season statistics
 # The kind of competition a statistics record counts (byte 31). One record holds all
 # competitions of its kind: the FA Cup and the League Cup share the CUP record.
@@ -2724,7 +2728,7 @@ def read_stat_groups(
                 _claim(claims, stats, staff[0], staff[1], uid)
             continue
         shift = _written_name_shift(game_db, birth)
-        if birth - shift < -_STATS_GROUP_OFFSET or row - birth < _MIN_PLAYER_RECORD:
+        if birth - shift < -_STATS_GROUP_OFFSET or row - birth < _MIN_STATS_RECORD:
             continue
         first_id, last_id = (struct.unpack_from("<I", game_db, birth - shift + o)[0] for o in (FIRST_NAME_ID_OFFSET, LAST_NAME_ID_OFFSET))
         group = struct.unpack_from("<I", game_db, birth - shift + _STATS_GROUP_OFFSET)[0]
