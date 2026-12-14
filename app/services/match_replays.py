@@ -18,7 +18,8 @@ store. This app never runs the harness. It only:
    kept: the match can be asked for again. "no_replay" (the store kept only the report) is kept, so it is not asked for
    again. An answer that comes after the deadline is read at the next cycle and
    never rewrites an article already published.
-4. besides the stories' matches, asks for every senior match of the followed clubs played in the cycle's days (the
+4. besides the printed stories' matches, asks for the matches of the editor's best unprinted leads (a final, a derby,
+   a big upset that no paper had room for; senior teams only, at most EXTRA_MATCHES a cycle), and for every senior match of the followed clubs played in the cycle's days (the
    coverage Georgina proposed, 14 Dec 2026): never youth or reserve teams, never a bulk run over the league.
 5. keeps an accepted answer's live text commentary (match_commentary) beside its replay, for the match pages.
 
@@ -49,6 +50,7 @@ log = logging.getLogger(__name__)
 
 REPLAY_WAIT = 120  # seconds, shared by all of a cycle's matches
 MAX_MATCHES = 40  # a cycle never asks for more than this
+EXTRA_MATCHES = 8  # matches of unprinted leads, the highest scored first
 CAPTURE_TIMEOUT = 300
 PENDING_KEY = "matchlab_capture_pending"
 ASKED_KEY = "matchlab_asked"  # the requests this archive sent and has no answer for yet: {file name: request id}
@@ -257,7 +259,30 @@ def covered_fixtures(connection, since: date | None, until: date) -> list[dict]:
     return out
 
 
-def prepare(leads, until: date, progress=log.info, wait: float = REPLAY_WAIT, since: date | None = None) -> dict:
+def important_unprinted(connection, candidates, printed, until: date) -> list[dict]:
+    """The played senior matches of the highest scored leads that no paper printed, at most EXTRA_MATCHES. The lead's
+    score is the editor's own measure of importance (the competition's stature, finals and titles, upsets, rivalries,
+    the followed clubs)."""
+    printed_ids = {id(lead) for lead in printed}  # the same lead objects as the cycle's candidates
+    out: list[dict] = []
+    for lead in sorted((x for x in candidates if id(x) not in printed_ids), key=lambda x: -x.score):
+        for ref in lead.refs:
+            if not ref.startswith("match:"):
+                continue
+            fixture = _played_fixture(connection, ref, until)
+            if fixture is None or any(f["id"] == fixture["id"] for f in out):
+                continue
+            youth = connection.execute(text("select count(*) from teams where fm_uid in (:h, :a) and age_limit is not null"),
+                                       {"h": fixture["home_uid"], "a": fixture["away_uid"]}).scalar()
+            if not youth:
+                out.append(fixture)
+        if len(out) >= EXTRA_MATCHES:
+            break
+    return out[:EXTRA_MATCHES]
+
+
+def prepare(leads, until: date, progress=log.info, wait: float = REPLAY_WAIT, since: date | None = None,
+            candidates=()) -> dict:
     """Ask the tool for the replays of the chosen stories' matches and of the followed clubs' senior matches since the
     last cycle, and keep the answers. Never raises. Returns counts for the log: asked, accepted, rejected, unavailable, late."""
     counts = {"asked": 0, "accepted": 0, "rejected": 0, "no_replay": 0, "unavailable": 0, "late": 0}
@@ -276,7 +301,8 @@ def prepare(leads, until: date, progress=log.info, wait: float = REPLAY_WAIT, si
                     wanted[fixture["id"]] = fixture
                 if len(wanted) >= MAX_MATCHES:
                     break
-            for fixture in covered_fixtures(connection, since, until):  # the stories' matches come first
+            for fixture in important_unprinted(connection, candidates, leads, until) + covered_fixtures(connection, since, until):
+                # the printed stories' matches come first, then the editor's best unprinted ones, then the followed clubs
                 if len(wanted) >= MAX_MATCHES:
                     break
                 if fixture["id"] not in wanted and known_status(connection, fixture["id"]) is None:

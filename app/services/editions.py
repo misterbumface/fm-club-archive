@@ -609,7 +609,7 @@ def make_editions(since: date | None = None, until: date | None = None, progress
     plans = edited(plans, progress)
     log.info("Story selection completed in %.1fs", monotonic() - started)
     # FM's own replays of the chosen stories' matches, for the notebooks (one shared deadline; none without the tool)
-    match_replays.prepare([lead for plan in plans for lead, _ in plan.items], until, progress, since=since)
+    match_replays.prepare([lead for plan in plans for lead, _ in plan.items], until, progress, since=since, candidates=leads)
     result = CycleResult(since, until, leads=len(leads))
     # a writer cross-references only stories the papers print this cycle ("today's look at the dynasty" that no paper ran)
     printed_now = list({lead.key: lead for plan in plans for lead, _ in plan.items}.values())

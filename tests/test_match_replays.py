@@ -405,3 +405,27 @@ def test_a_youth_team_of_the_followed_club_is_not_covered(small_world, tool, mon
         c.execute(world.WorldTeam.__table__.update().where(world.WorldTeam.__table__.c.fm_uid == 2000292640).values(reputation=1))
     with small_world.connect() as c:
         assert match_replays.covered_fixtures(c, date(2063, 8, 15), UNTIL) == []
+
+
+def test_the_editors_best_unprinted_matches_are_asked_for_and_youth_never(small_world, tool, monkeypatch):
+    """A final or a derby no paper had room for still gets its replay, for the match page (the curator, 14 Dec 2026)."""
+    _season(small_world)
+    with small_world.connect() as c:
+        games = c.exec_driver_sql("select id, date, home_uid, away_uid from fixtures where home_goals is not null "
+                                  "and date >= '2063-08-01' order by date, id").mappings().all()
+    def lead(f, score):
+        return Lead("match_report", "H", f["date"], score, refs=[f"match:{f['date']}:{f['home_uid']}:{f['away_uid']}"])
+    printed = [lead(games[0], 5.0)]
+    candidates = printed + [lead(g, 1.0 + k) for k, g in enumerate(games[1:])]
+    with small_world.connect() as c:
+        picked = match_replays.important_unprinted(c, candidates, printed, UNTIL)
+        assert games[0]["id"] not in [f["id"] for f in picked]  # printed: asked for anyway as a story match
+        assert [f["id"] for f in picked] == [g["id"] for g in reversed(games[1:])][:match_replays.EXTRA_MATCHES]
+    with small_world.begin() as c:  # a youth team's match is never asked for
+        c.execute(world.WorldTeam.__table__.update().where(world.WorldTeam.__table__.c.fm_uid == games[-1]["home_uid"]).values(age_limit=19))
+    with small_world.connect() as c:
+        assert all(games[-1]["home_uid"] not in (f["home_uid"], f["away_uid"])
+                   for f in match_replays.important_unprinted(c, candidates, printed, UNTIL))
+    monkeypatch.setattr(match_replays.subprocess, "Popen", lambda *a, **k: None)
+    counts = match_replays.prepare(printed, UNTIL, wait=0, candidates=candidates)
+    assert counts["asked"] == 1 + len(match_replays.important_unprinted(small_world.connect(), candidates, printed, UNTIL))
