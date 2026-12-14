@@ -738,7 +738,8 @@ class _SaveReader:
                     row = {name: getattr(player, name) for name in world.MATCH_PLAYER_FIGURES}
                     row.update(fixture_id=fixture_id, side=side_number, seq=seq, person_uid=self.person_uid.get(player.person),
                                played=int(player.played), rating=player.rating or None, distance=player.distance or None,
-                               xg=round(player.xg, 3), shirt_number=player.shirt or None,
+                               xg=round(player.xg, 3), shirt_number=player.shirt or None, xa=player.xa,
+                               **_keeper_xg(player),
                                start_position=fm_save.position_name(player.start_slot), end_position=fm_save.position_name(player.end_slot),
                                as_of=self.game_date)
                     player_rows.append(row)
@@ -1250,6 +1251,15 @@ def _outside_box(shot, player) -> int | None:
         return int(shot.range == "outside")
     outside = min(player.goals_outside_box, player.goals)
     return 1 if outside == player.goals else 0 if outside == 0 else None
+
+
+def _keeper_xg(player) -> dict:
+    """A goalkeeper's xG faced and on target faced; None for an outfield player (both 0 and no keeper work)."""
+    keeper = "GK" in (fm_save.position_name(player.start_slot), fm_save.position_name(player.end_slot)) or bool(
+        player.saves_held + player.saves_parried + player.saves_tipped + player.goals_conceded)
+    if not keeper and not (player.xg_faced or player.xg_on_target_faced):
+        return {"xg_faced": None, "xg_on_target_faced": None}
+    return {"xg_faced": player.xg_faced, "xg_on_target_faced": player.xg_on_target_faced}
 
 
 def _side_print(players) -> tuple:

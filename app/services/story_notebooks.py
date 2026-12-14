@@ -482,6 +482,8 @@ def edition_notebook(connection: Connection, competition_uid: int, year: int) ->
 # -- a match ------------------------------------------------------------------------------------------
 STANDOUTS = 3  # players of each side named in a match report's facts
 BIG_CHANCE_XG = 0.5  # a player whose chances add up to this and who did not score "missed chances"
+CREATOR_XA = 0.5  # expected assists in one game that make a player a chance creator
+KEEPER_XGP = 0.5  # expected goals prevented (either way) that make a keeper's game worth a line
 
 
 def _on_pitch(player: dict) -> str:
@@ -604,7 +606,18 @@ def match_report_facts(connection: Connection, fixture_id: int) -> dict | None:
                                               and (player["goals"] or player["assists"])] or None,
         "chances_missed": [{"name": player["name"], "team": player["team"], "shots": player["shots"], "expected_goals": round(player["xg"], 2)}
                            for player in players if player["xg"] >= BIG_CHANCE_XG and not player["goals"]] or None,
-        "note": "Ratings are the match ratings out of 10; expected goals measure the quality of the chances.",
+        "chance_creators": [{"name": player["name"], "team": player["team"], "expected_assists": round(player["xa"], 2),
+                             "key_passes": player["key_passes"], "assists": player["assists"]}
+                            for player in sorted(players, key=lambda x: -(x.get("xa") or 0))
+                            if (player.get("xa") or 0) >= CREATOR_XA] or None,
+        "goalkeepers": [{"name": player["name"], "team": player["team"],
+                         "expected_goals_prevented": f"{player['xg_on_target_faced'] - player['goals_conceded']:+.2f}",
+                         "goals_conceded": player["goals_conceded"]}
+                        for player in players if player.get("xg_on_target_faced") is not None and player.get("goals_conceded") is not None
+                        and abs(player["xg_on_target_faced"] - player["goals_conceded"]) >= KEEPER_XGP] or None,
+        "note": "Ratings are the match ratings out of 10; expected goals measure the quality of the chances; expected assists "
+                "the quality of the chances a player made for others; a keeper's expected goals prevented is the expected goals "
+                "of the shots on target he faced less the goals he let in (above 0: he kept out more than an average keeper).",
     }
     selection = tactics.selection_notes(connection, fixture_id)
     if selection:

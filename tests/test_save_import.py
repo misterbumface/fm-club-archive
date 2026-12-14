@@ -517,3 +517,24 @@ def test_assists_survive_expiry_and_repeat_imports(world_connection):
     reader.parts = {"apm_assists": [(day, 630, 650, ((0, 10, 0, 2002382729, 999),))]}
     reader._write_assists(world_connection, {})
     assert world_connection.scalar(select(world.WorldGoal.assist_uid)) == 999
+
+
+def test_a_match_record_gives_expected_assists_and_the_keepers_expected_goals():
+    """Offsets verified on 14 Dec 2026 against the game's match screen (Southampton 1-2 Chelsea, 1 Nov 2064)."""
+    import struct
+    from types import SimpleNamespace
+    from app.services import fm_save
+    from app.services.save_import import _keeper_xg
+
+    buffer = bytearray(200)
+    struct.pack_into("<f", buffer, fm_save._MP_XA, 0.673)
+    struct.pack_into("<f", buffer, fm_save._MP_XG_FACED, 1.244)
+    struct.pack_into("<f", buffer, fm_save._MP_XG_ON_TARGET_FACED, float("nan"))
+    assert fm_save._mp_float(bytes(buffer), fm_save._MP_XA) == 0.673
+    assert fm_save._mp_float(bytes(buffer), fm_save._MP_XG_ON_TARGET_FACED) is None  # not a number: not a figure
+    outfield = SimpleNamespace(start_slot=0, end_slot=0, saves_held=0, saves_parried=0, saves_tipped=0, goals_conceded=0,
+                               xg_faced=0.0, xg_on_target_faced=0.0)
+    assert _keeper_xg(outfield) == {"xg_faced": None, "xg_on_target_faced": None}
+    keeper = SimpleNamespace(**{**vars(outfield), "saves_held": 2, "saves_parried": 2, "goals_conceded": 1, "xg_faced": 1.244,
+                                "xg_on_target_faced": 0.578})
+    assert _keeper_xg(keeper) == {"xg_faced": 1.244, "xg_on_target_faced": 0.578}

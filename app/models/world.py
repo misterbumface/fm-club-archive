@@ -527,6 +527,10 @@ class WorldMatchPlayer(db.Model):
     rating: Mapped[float | None] = mapped_column(Float)
     distance: Mapped[float | None] = mapped_column(Float)  # metres; 0 when the game did not measure it
     xg: Mapped[float] = mapped_column(Float, nullable=False)
+    xa: Mapped[float | None] = mapped_column(Float)  # expected assists (since 14 Dec 2026; None in older rows)
+    xg_faced: Mapped[float | None] = mapped_column(Float)  # a goalkeeper's: the xG of the shots he faced
+    xg_on_target_faced: Mapped[float | None] = mapped_column(Float)  # a goalkeeper's: of the shots on target; less his goals
+    # conceded, the game's expected goals prevented
     goals: Mapped[int] = mapped_column(Integer, nullable=False)
     assists: Mapped[int] = mapped_column(Integer, nullable=False)
     shots: Mapped[int] = mapped_column(Integer, nullable=False)

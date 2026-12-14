@@ -96,7 +96,7 @@ def test_former_players_in_staff_jobs_make_appointments_and_where_now_features(s
 def _match_player(fixture_id: int, side: int, seq: int, person: int | None, rating: float, **figures) -> dict:
     row = {name: 0 for name in world.MATCH_PLAYER_FIGURES}
     row.update(fixture_id=fixture_id, side=side, seq=seq, person_uid=person, played=1, rating=rating, distance=10_000.0, xg=0.0,
-               as_of=AS_OF)
+               xa=None, xg_faced=None, xg_on_target_faced=None, as_of=AS_OF)
     row.update(figures)
     return row
 
@@ -119,10 +119,11 @@ def test_match_reports_make_performance_sending_off_and_smash_and_grab_stories(s
             {"fixture_id": fixture_id, "side": 1, "team_uid": CHELSEA, "squad": 1, "passes": 600, "passes_completed": 540, "corners": 12,
              "woodwork": 2, "clear_cut_chances": 4, "fouls": 6, "yellow_cards": 0, "red_cards": 0, "as_of": AS_OF}])
         c.execute(world.WorldMatchPlayer.__table__.insert(), [
-            _match_player(fixture_id, 0, 0, 95, 9.2, passes=20, passes_completed=12),
+            _match_player(fixture_id, 0, 0, 95, 9.2, passes=20, passes_completed=12, goals_conceded=0, xg_faced=2.6,
+                          xg_on_target_faced=1.4),
             _match_player(fixture_id, 0, 1, 96, 6.1, goals=1, shots=2, shots_on_target=1, xg=0.3, red_cards=1, sent_off_minute=45,
                           added_time_off=1),
-            _match_player(fixture_id, 1, 0, MYERS, 7.4, shots=22, shots_on_target=9, xg=2.6, key_passes=5)])
+            _match_player(fixture_id, 1, 0, MYERS, 7.4, shots=22, shots_on_target=9, xg=2.6, key_passes=5, xa=0.83, assists=0)])
     with small_world.connect() as c:
         leads = find_leads(c, date(2063, 3, 24), AS_OF)
         facts = story_notebooks.match_report_facts(c, fixture_id)
@@ -136,6 +137,9 @@ def test_match_reports_make_performance_sending_off_and_smash_and_grab_stories(s
     assert facts["sent_off"] == [{"name": "Hot Head", "team": "Tottenham", "did": "1 goal", "minutes": "sent off 45+1'"}]
     assert facts["teams"][1]["possession"] == "73%" and facts["teams"][1]["hit_the_woodwork"] == 2
     assert facts["chances_missed"] == [{"name": "Ken Myers", "team": "Chelsea", "shots": 22, "expected_goals": 2.6}]
+    # 14 Dec 2026: expected assists, and the keeper's expected goals prevented (on-target xG faced less goals conceded)
+    assert facts["chance_creators"] == [{"name": "Ken Myers", "team": "Chelsea", "expected_assists": 0.83, "key_passes": 5, "assists": 0}]
+    assert facts["goalkeepers"] == [{"name": "Spurs Keeper", "team": "Tottenham", "expected_goals_prevented": "+1.40", "goals_conceded": 0}]
 
 
 

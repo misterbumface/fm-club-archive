@@ -4009,6 +4009,13 @@ _MP_ONLY_WHEN_PLAYED = ("goals", "assists", "shots", "passes", "crosses", "tackl
                         "clearances", "minute_on", "minute_off")  # any of them: the player was on the pitch
 _MP_LOWEST_RATING = 100  # rating x 100
 _MP_XG = 24
+# Expected assists and the keeper's expected goals (f32), verified on 14 Dec 2026 against the game's match screen (Southampton
+# 1-2 Chelsea, 1 Nov 2064: every player's xA and xG of both sides to the screen's one decimal; Gaona 0.61 told 169 from 173,
+# a variant that is lower for some attackers) and the squad screen's season xA and xGP. 28 is the xG the keeper faced (the
+# opponents' xG, to the hundredth); 32 the xG of the shots on target he faced (0 in every game with no shot on target). The
+# game's expected goals prevented is 32 less his goals conceded: its signs and sizes match the season screen, never one
+# game, which the game does not show.
+_MP_XA, _MP_XG_FACED, _MP_XG_ON_TARGET_FACED = 169, 28, 32
 _MP_SHIRT = 4  # the shirt number
 # The slot he filled (a POSITION_NAMES bit, u16): at kick-off, and at the end (or when he went off). A substitute has no kick-off
 # slot and the one he took; an unused one has neither. Verified on the game's match screen (Newcastle 1-3 Chelsea, 22 September
@@ -4068,6 +4075,9 @@ class MatchPlayer:
     saves_held: int = 0
     saves_parried: int = 0
     saves_tipped: int = 0
+    xa: float | None = None  # expected assists; read since 14 Dec 2026
+    xg_faced: float | None = None  # a keeper's: the xG of the shots he faced
+    xg_on_target_faced: float | None = None  # a keeper's: the xG of the shots on target he faced
     shots_outside_box: int = 0
 
     @property
@@ -4178,8 +4188,16 @@ def _match_player(buffer: bytes, at: int) -> MatchPlayer | None:
         return None
     return MatchPlayer(struct.unpack_from("<I", buffer, at)[0], rating / 100 if played else 0.0, distance, xg, **values,
                        shot_list=_match_shots(buffer, at), shirt=buffer[at + _MP_SHIRT],
+                       xa=_mp_float(buffer, at + _MP_XA), xg_faced=_mp_float(buffer, at + _MP_XG_FACED),
+                       xg_on_target_faced=_mp_float(buffer, at + _MP_XG_ON_TARGET_FACED),
                        start_slot=struct.unpack_from("<H", buffer, at + _MP_START_SLOT)[0],
                        end_slot=struct.unpack_from("<H", buffer, at + _MP_END_SLOT)[0])
+
+
+def _mp_float(buffer: bytes, at: int) -> float | None:
+    """An expected-goals figure of a match record, or None when the bytes are no such number."""
+    value = struct.unpack_from("<f", buffer, at)[0]
+    return round(value, 3) if math.isfinite(value) and 0 <= value < 20 else None
 
 
 def _match_record_size(buffer: bytes, at: int) -> int:
