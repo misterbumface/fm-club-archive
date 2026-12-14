@@ -304,8 +304,15 @@ def _import(path: Path, make_editions: bool, set_status, min_days: int | None = 
     from app.services import editions
     from app.services.save_import import import_save
 
-    result = import_save(path, progress=lambda text: set_status(f"Importing {path.name}: {text}"))
-    from app.services import social_feed
+    from app.services import match_replays, social_feed
+
+    snapshot = match_replays.snapshot_save(path)  # the bytes the import reads, for the match store capture
+    try:
+        result = import_save(path, progress=lambda text: set_status(f"Importing {path.name}: {text}"))
+    except BaseException:
+        match_replays.drop_snapshot(snapshot)  # nothing was imported: its match store is not kept
+        raise
+    match_replays.capture_after_import(path, progress=lambda text: set_status(f"Importing {path.name}: {text}"), snapshot=snapshot)
 
     social_feed.make_posts(progress=set_status)  # templates only: a second or two (nothing when the feed is off)
     if not make_editions:

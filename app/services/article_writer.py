@@ -21,7 +21,7 @@ from sqlalchemy.engine import Connection
 from app.extensions import db
 from app.models import world as world_models
 from app.models.outlet import Outlet
-from app.services import moods, story_notebooks, world_queries as q
+from app.services import match_replays, moods, story_notebooks, world_queries as q
 from app.services.ai_settings import get_checker_model, get_papers_model, get_top_model, resolve_ai_api_key, text_checks_on
 from app.services import archive_questions, fact_check, features, memories, pundits, story_leads_title
 from app.services.story_leads import Lead
@@ -475,6 +475,9 @@ def article_notebook(connection: Connection, lead: Lead, published: date) -> dic
                 game = (f"{names.get(int(home), {}).get('name', home)}{score}{names.get(int(away), {}).get('name', away)}, "
                         f"{date.fromisoformat(day):%-d %B %Y}")
                 notebook["match_report"] = {"the_game": game + " (this report is of this one game only)", **report}
+                replayed = match_replays.notebook_facts(connection, fixture["id"])
+                if replayed:
+                    notebook["match_report"]["replay"] = replayed
             elif fixture and "players_we_know_of" not in notebook:  # the report is gone: the rows kept for the followed players
                 known = story_notebooks.known_players_facts(connection, fixture["id"])
                 if known:

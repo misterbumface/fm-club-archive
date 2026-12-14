@@ -33,7 +33,7 @@ from app.models.world_soccer_thread import WorldSoccerStoryThread
 from app.services import features, article_writer, outlets as outlet_service, story_leads, world_queries as q
 from app.services.story_leads import Lead
 from app.services.story_writer import StoryError
-from app.services import news_editor, pundits
+from app.services import match_replays, news_editor, pundits
 from app.services.tournament_leads import is_tournament_beat, tier
 from app.services.world_soccer import world_ref_context
 
@@ -608,6 +608,8 @@ def make_editions(since: date | None = None, until: date | None = None, progress
     started = monotonic()
     plans = edited(plans, progress)
     log.info("Story selection completed in %.1fs", monotonic() - started)
+    # FM's own replays of the chosen stories' matches, for the notebooks (one shared deadline; none without the tool)
+    match_replays.prepare([lead for plan in plans for lead, _ in plan.items], until, progress)
     result = CycleResult(since, until, leads=len(leads))
     # a writer cross-references only stories the papers print this cycle ("today's look at the dynasty" that no paper ran)
     printed_now = list({lead.key: lead for plan in plans for lead, _ in plan.items}.values())

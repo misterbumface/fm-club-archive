@@ -434,6 +434,65 @@ class WorldMatchShot(db.Model):
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
 
 
+class WorldMatchReplay(db.Model):
+    """FM's own replay of one match, asked for because a story was about it (app/services/match_replays.py). The tool
+    that replays it checks it against the save; ``status`` is accepted or rejected (with ``reason``). An accepted row
+    keeps its source (store key, hashes, converter) and the compact goal build-up for good, so a published claim can be
+    traced after the tool's own files are gone. Not the save's shots: those are match_shots."""
+
+    __bind_key__ = BIND
+    __tablename__ = "match_replays"
+
+    fixture_id: Mapped[int] = mapped_column(ForeignKey("fixtures.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(12), nullable=False)  # accepted, rejected, no_replay
+    reason: Mapped[str | None] = mapped_column(String(300))
+    store_key: Mapped[int | None] = mapped_column(Integer)  # the entry's key in the save's match store
+    entry_sha256: Mapped[str | None] = mapped_column(String(64))
+    pkm_sha256: Mapped[str | None] = mapped_column(String(64))
+    converter: Mapped[str | None] = mapped_column(String(200))
+    game: Mapped[str | None] = mapped_column(String(100))
+    seed: Mapped[int | None] = mapped_column(Integer)
+    pitch_length_m: Mapped[float | None] = mapped_column(Float)
+    pitch_width_m: Mapped[float | None] = mapped_column(Float)
+    second_half_kickoff_tick: Mapped[int | None] = mapped_column(Integer)
+    home_xg: Mapped[float | None] = mapped_column(Float)
+    away_xg: Mapped[float | None] = mapped_column(Float)
+    goals: Mapped[list | None] = mapped_column(JSON)  # per goal with a shot row: delivery, rebound, set piece, move
+    goals_without_shot_row: Mapped[dict | None] = mapped_column(JSON)  # {"home": n, "away": n}: penalties, own goals
+    request_id: Mapped[str | None] = mapped_column(String(40))
+    answered_at: Mapped[str | None] = mapped_column(String(25))
+
+
+class WorldMatchReplayShot(db.Model):
+    """One shot of an accepted replay: xG, or for attempts that waited for the same xG change (``xg_ambiguous``) only
+    their group's verified total (``xg_group``, ``xg_group_total``) and no value of their own; where it was taken in the shooting team's frame (metres from its own goal
+    line, left of centre as it attacks), and the inferred assist."""
+
+    __bind_key__ = BIND
+    __tablename__ = "match_replay_shots"
+    __table_args__ = (Index("ix_match_replay_shots_person", "person_uid"),)
+
+    fixture_id: Mapped[int] = mapped_column(ForeignKey("match_replays.fixture_id"), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True)  # the replay's event number
+    minute: Mapped[int] = mapped_column(Integer, nullable=False)
+    added: Mapped[int] = mapped_column(Integer, nullable=False)
+    side: Mapped[int] = mapped_column(Integer, nullable=False)  # 0 home, 1 away
+    person_uid: Mapped[int | None] = mapped_column(Integer)
+    outcome: Mapped[str] = mapped_column(String(10), nullable=False)  # goal, missed, woodwork, saved, blocked
+    xg: Mapped[float | None] = mapped_column(Float)
+    xg_ambiguous: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    xg_group: Mapped[int | None] = mapped_column(Integer)  # attempts of one player that share one xG change
+    xg_group_total: Mapped[float | None] = mapped_column(Float)
+    header_likely: Mapped[int] = mapped_column(Integer, nullable=False, default=0)  # 0 means no evidence, not the foot
+    clear_cut: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    along_m: Mapped[float | None] = mapped_column(Float)
+    left_m: Mapped[float | None] = mapped_column(Float)
+    distance_m: Mapped[float | None] = mapped_column(Float)
+    assist_uid: Mapped[int | None] = mapped_column(Integer)
+    assist_confidence: Mapped[str | None] = mapped_column(String(30))
+    assist_reason: Mapped[str | None] = mapped_column(String(200))
+
+
 class WorldMatchPlayer(db.Model):
     """One squad member's line in a match report (fm_save.MatchPlayer)."""
 

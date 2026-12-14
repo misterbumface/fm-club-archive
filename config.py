@@ -31,6 +31,7 @@ class ArchiveSettings:
     game_dir: str = str(_STEAM)  # the installed game, for its language file (competition and award names)
     face_folder: str = "Archive generated"  # this archive's own folder in the face pack
     save_file: str | None = None  # the save this archive follows, in games_dir ("Sam Archer - Chelsea v2 - loxal.fm")
+    matchlab_dir: str | None = None  # the private replay tool's folder (app/services/match_replays.py); none: no replays
 
     @property
     def games_dir(self) -> Path:

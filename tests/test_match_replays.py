@@ -1,0 +1,338 @@
+"""FM's own replays of the matches the papers write about (plan version 2, reviewed 14 Dec 2026)."""
+
+import json
+import os
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+
+from app.extensions import db
+from app.models import world
+from app.services import fact_check, match_replays
+from app.services.story_leads import Lead
+from config import ArchiveSettings
+from tests.test_story_leads_now import SCORER, _season
+from tests.test_world_pages import CHELSEA, LIVERPOOL, app, small_world  # noqa: F401
+
+UNTIL = date(2063, 9, 3)
+CAREER = "Test Career"
+
+
+@pytest.fixture()
+def tool(tmp_path, monkeypatch):
+    """A tool folder with a launcher, and the archive's settings naming it."""
+    folder = tmp_path / "matchlab"
+    folder.mkdir()
+    launcher = folder / "matchlab"
+    launcher.write_text("#!/bin/sh\nexit 0\n")
+    launcher.chmod(0o755)
+    monkeypatch.setattr(match_replays, "read_archive_settings",
+                        lambda _folder: ArchiveSettings(matchlab_dir=str(folder), save_file="Test Career - loxal.fm"))
+    monkeypatch.setattr(match_replays, "ARCHIVE_DIR", tmp_path / CAREER)
+    return folder
+
+
+def _fixture(small_world, fixture_id=15):
+    with small_world.connect() as c:
+        return dict(c.exec_driver_sql(f"select id, date, home_uid, away_uid from fixtures where id = {fixture_id}").mappings().first())
+
+
+def _answer(small_world, status="accepted", **extra):
+    f = _fixture(small_world)
+    answer = {"request_id": "r1", "career": CAREER, "fixture": f["id"], "date": str(f["date"]), "home_uid": f["home_uid"],
+              "away_uid": f["away_uid"], "status": status, "reason": "score, scorers and minutes agree" if status == "accepted" else "score differs",
+              "store_key": 891028, "entry_sha256": "e" * 64, "pkm_sha256": "p" * 64, "converter": "matchlab 2", "game": "FM24",
+              "seed": 7, "pitch": {"length_m": 105.0, "width_m": 68.0, "second_half_kickoff_tick": 11000}, "answered": "2026-12-14T09:00:00"}
+    if status == "accepted":
+        answer["facts"] = {
+            "team_xg": [0.4, 1.9],
+            "goals_without_shot_row": {"home": 0, "away": 0},
+            "shots": [
+                {"seq": 10, "minute": 20, "added": 0, "side": 0, "uid": None, "outcome": "saved", "xg": 0.35, "xg_ambiguous": False,
+                 "header_likely": False, "clear_cut": True, "along_m": 95.0, "left_m": 2.0, "distance_m": 10.2,
+                 "assist_uid": None, "assist_confidence": None, "assist_reason": None},
+                {"seq": 20, "minute": 44, "added": 0, "side": 1, "uid": SCORER, "outcome": "saved", "xg": None, "xg_ambiguous": True,
+                 "xg_group": 1, "xg_group_total": 0.8,
+                 "header_likely": False, "clear_cut": False, "along_m": 99.0, "left_m": 1.0, "distance_m": 6.0,
+                 "assist_uid": None, "assist_confidence": None, "assist_reason": None},
+                {"seq": 21, "minute": 45, "added": 1, "side": 1, "uid": SCORER, "outcome": "goal", "xg": None, "xg_ambiguous": True,
+                 "xg_group": 1, "xg_group_total": 0.8,
+                 "header_likely": True, "clear_cut": False, "along_m": 100.0, "left_m": -1.0, "distance_m": 5.2,
+                 "assist_uid": None, "assist_confidence": None, "assist_reason": "rebound of the scorer's own shot"},
+            ],
+            "goals": [{"seq": 21, "minute": 45, "added": 1, "side": 1, "scorer_uid": SCORER, "xg": None, "xg_ambiguous": True,
+                       "xg_group": 1, "xg_group_total": 0.8,
+                       "distance_m": 5.2, "header_likely": True, "assist_uid": None, "assist_confidence": None,
+                       "delivery": {"kind": "cross", "from_uid": SCORER, "from_along_m": 90.0, "from_left_m": 30.0, "seconds_before": 2.0},
+                       "rebound": {"kind": "second_phase", "seq": 20, "uid": SCORER, "outcome": "saved", "seconds_before": 1.0},
+                       "set_piece": "corner",
+                       "move": {"passes": 3, "players": [SCORER], "started_along_m": 60.0, "seconds": 12.0}}],
+        }
+    answer.update(extra)
+    return answer
+
+
+def _status(small_world):
+    with small_world.connect() as c:
+        return match_replays.known_status(c, 15)
+
+
+def test_an_accepted_replay_is_kept_and_never_replaced_by_a_failed_attempt(small_world, tool):
+    _season(small_world)
+    assert match_replays.keep_answer(_answer(small_world)) == "accepted"
+    with small_world.connect() as c:
+        replay = c.exec_driver_sql("select * from match_replays").mappings().one()
+        assert (replay["status"], replay["store_key"], replay["home_xg"], replay["converter"]) == ("accepted", 891028, 0.4, "matchlab 2")
+        assert replay["goals"] and c.exec_driver_sql("select count(*) from match_replay_shots").scalar() == 3
+    assert match_replays.keep_answer(_answer(small_world, "rejected")) == "accepted"
+    assert _status(small_world) == "accepted"
+    assert match_replays.keep_answer(_answer(small_world, "unavailable", retry=True)) == "unavailable"
+    assert _status(small_world) == "accepted"
+
+
+def test_a_match_with_no_replay_body_is_not_asked_for_again(small_world, tool):
+    _season(small_world)
+    assert match_replays.keep_answer(_answer(small_world, "unavailable", retry=True)) == "unavailable"
+    assert _status(small_world) is None
+    assert match_replays.keep_answer(_answer(small_world, "unavailable", retry=False)) == "no_replay"
+    assert _status(small_world) == "no_replay"
+
+
+def test_an_answer_for_another_career_or_another_game_is_not_kept(small_world, tool):
+    _season(small_world)
+    assert match_replays.keep_answer(_answer(small_world, career="Another Career")) == "unavailable"
+    assert match_replays.keep_answer(_answer(small_world, date="2063-01-01")) == "unavailable"
+    assert _status(small_world) is None
+    assert match_replays.keep_answer(_answer(small_world, "rejected")) == "rejected"
+    with small_world.connect() as c:
+        assert c.exec_driver_sql("select count(*) from match_replay_shots").scalar() == 0
+
+
+def test_the_notebook_gives_the_build_up_and_never_an_unproven_xg_split(small_world, tool):
+    _season(small_world)
+    match_replays.keep_answer(_answer(small_world))
+    with small_world.connect() as c:
+        facts = match_replays.notebook_facts(c, 15)
+    goal = facts["goals"][0]
+    assert goal["scorer"] == "Sam Scorer" and goal["minute"] == "45+1" and goal["header"] == "likely"
+    assert "xg" not in goal and goal["chance_xg"].startswith("0.8 for 2 attempts")
+    assert goal["delivery"] == {"kind": "cross", "by": "Sam Scorer", "from_the": "left", "metres_from_goal_line": 15}
+    # a save, then the team kept the ball and crossed it (Slovakia 7-0 San Marino): not a rebound
+    assert "rebound" not in goal and goal["after_a_save"]["after"] == "a save" and goal["from_a"] == "corner"
+    # the saved attempt shares the group with the goal: the best chance not scored is the home side's 0.35
+    assert facts["best_chance_not_scored"]["xg"] == 0.35
+    assert "never give one attempt its own value" in facts["how_to_use"] and "qualifier" in facts["how_to_use"]
+    with small_world.connect() as c:
+        assert match_replays.notebook_facts(c, 9) is None
+    # the ball came straight from the save: a rebound, and no delivery
+    answer = _answer(small_world)
+    answer["facts"]["goals"][0].update(rebound={"kind": "direct", "seq": 20, "uid": SCORER, "outcome": "saved", "seconds_before": 1.0},
+                                       delivery=None)
+    match_replays.keep_answer(answer)
+    with small_world.connect() as c:
+        goal = match_replays.notebook_facts(c, 15)["goals"][0]
+    assert goal["rebound"] == {"after": "a save", "from_a_shot_by": "Sam Scorer"} and "delivery" not in goal and "after_a_save" not in goal
+
+
+def test_a_goal_with_its_own_xg_gives_it_and_a_group_never_splits(small_world, tool):
+    """Store key 884843: two attempts 3 ticks apart share one xG change; the goal 70 minutes later has its own."""
+    _season(small_world)
+    answer = _answer(small_world)
+    goal = answer["facts"]["goals"][0]
+    goal.update(xg=0.43, xg_ambiguous=False, xg_group=None, xg_group_total=None, rebound=None)
+    answer["facts"]["shots"][2].update(xg=0.43, xg_ambiguous=False, xg_group=None, xg_group_total=None)
+    match_replays.keep_answer(answer)
+    with small_world.connect() as c:
+        goal = match_replays.notebook_facts(c, 15)["goals"][0]
+        stored = c.exec_driver_sql("select seq, xg, xg_group, xg_group_total from match_replay_shots order by seq").fetchall()
+    assert goal["xg"] == 0.43 and "chance_xg" not in goal
+    assert [tuple(r) for r in stored] == [(10, 0.35, None, None), (20, None, 1, 0.8), (21, 0.43, None, None)]
+
+
+def test_team_xg_is_kept_at_full_precision_and_rounded_only_for_the_notebook(small_world, tool):
+    """Key 891261: Fortuna Sittard's verified 1.692969 (players' engine totals, with a late unassigned change)."""
+    _season(small_world)
+    answer = _answer(small_world)
+    answer["facts"]["team_xg"] = [0.404999, 1.692969]
+    match_replays.keep_answer(answer)
+    with small_world.connect() as c:
+        stored = c.exec_driver_sql("select home_xg, away_xg from match_replays where fixture_id = 15").fetchone()
+        shown = match_replays.notebook_facts(c, 15)["expected_goals"]
+    assert tuple(stored) == (0.404999, 1.692969) and sorted(shown.values()) == [0.4, 1.69]
+
+
+def test_the_checker_never_takes_a_likely_header_from_the_replay_as_proven(small_world, tool):
+    _season(small_world)
+    with small_world.begin() as c:
+        c.execute(world.WorldMatchShot.__table__.insert(), [
+            {"fixture_id": 15, "side": 1, "seq": 0, "person_uid": SCORER, "minute": 45, "second": 30, "outcome": "goal",
+             "across": 0.5, "height": 0.1, "kind": None, "as_of": UNTIL}])
+    claim = {"sentence": "S.", "kind": "goal_kind", "player": "Sam Scorer"}
+    with small_world.connect() as c:
+        assert fact_check.Checker(c, UNTIL, {"id": 15}).check({**claim, "shot": "header"}).verdict == "unknown"
+    match_replays.keep_answer(_answer(small_world))
+    with small_world.connect() as c:
+        checker = fact_check.Checker(c, UNTIL, {"id": 15})
+        # the replay's header is an inference: the notebook asks for a qualifier, and the checker proves nothing with it
+        assert checker.check({**claim, "shot": "header"}).verdict == "unknown"
+        assert checker.check({**claim, "shot": "volley"}).verdict == "unknown"
+
+
+def _lead(small_world, fixture_id=15):
+    f = _fixture(small_world, fixture_id)
+    return Lead("match_report", "H", f["date"], 1.0, refs=[f"match:{f['date']}:{f['home_uid']}:{f['away_uid']}", f"club:{CHELSEA}"])
+
+
+def test_a_cycle_asks_once_per_match_and_keeps_the_answers(small_world, tool, monkeypatch):
+    _season(small_world)
+    started = []
+
+    def fake_serve(args, **kwargs):
+        exchange = Path(args[args.index("--exchange") + 1])
+        started.append(args)
+        for path in (exchange / "requests").glob("*.json"):
+            req = json.loads(path.read_text())
+            answer = _answer(small_world, request_id=req["request_id"])
+            assert (req["career"], req["save"], req["fixture"]) == (CAREER, "Test Career - loxal", 15)
+            (exchange / "results").mkdir(exist_ok=True)
+            (exchange / "results" / path.name).write_text(json.dumps(answer))
+            path.unlink()
+
+    monkeypatch.setattr(match_replays.subprocess, "Popen", fake_serve)
+    counts = match_replays.prepare([_lead(small_world), _lead(small_world)], UNTIL, wait=5)
+    assert counts["asked"] == 1 and counts["accepted"] == 1 and counts["late"] == 0 and len(started) == 1
+    assert _status(small_world) == "accepted"
+    # an accepted match is not asked for again
+    assert match_replays.prepare([_lead(small_world)], UNTIL, wait=5)["asked"] == 0 and len(started) == 1
+
+
+def test_a_late_answer_is_kept_at_the_next_cycle(small_world, tool, monkeypatch):
+    _season(small_world)
+    monkeypatch.setattr(match_replays.subprocess, "Popen", lambda *a, **k: None)
+    counts = match_replays.prepare([_lead(small_world)], UNTIL, wait=0)
+    assert counts["asked"] == 1 and counts["late"] == 1 and _status(small_world) is None
+    request = next((tool / "exchange" / "requests").glob("*.json"))
+    req = json.loads(request.read_text())
+    (tool / "exchange" / "results").mkdir()
+    (tool / "exchange" / "results" / request.name).write_text(json.dumps(_answer(small_world, request_id=req["request_id"])))
+    assert match_replays.prepare([], UNTIL, wait=0)["asked"] == 0
+    assert _status(small_world) == "accepted" and match_replays._asked() == {}
+
+
+def test_an_answer_this_archive_did_not_ask_for_is_never_kept(small_world, tool, monkeypatch):
+    """A copy of the career (same name) or an older request left answers in the shared folder."""
+    _season(small_world)
+    monkeypatch.setattr(match_replays.subprocess, "Popen", lambda *a, **k: None)
+    results = tool / "exchange" / "results"
+    results.mkdir(parents=True)
+    name = f"{match_replays.career_slug()}__15.json"
+    (results / name).write_text(json.dumps(_answer(small_world, request_id="someone else's")))
+    assert match_replays.prepare([], UNTIL, wait=0)["asked"] == 0 and _status(small_world) is None
+    # asked now: the old answer in the folder does not carry this request's id, so it is not taken as the answer
+    counts = match_replays.prepare([_lead(small_world)], UNTIL, wait=0)
+    assert counts["asked"] == 1 and counts["late"] == 1 and _status(small_world) is None
+    match_replays.prepare([], UNTIL, wait=0)
+    assert _status(small_world) is None and name in match_replays._asked()
+
+
+def test_an_answer_read_during_the_wait_is_the_one_with_this_request_id(small_world, tool, monkeypatch):
+    """The answer file is read once and kept only with this request's id: an old answer in its place is not kept."""
+    _season(small_world)
+    results = tool / "exchange" / "results"
+    results.mkdir(parents=True)
+    name = f"{match_replays.career_slug()}__15.json"
+
+    def serve(*_args, **_kwargs):  # the tool answers a different request under the same file name
+        (results / name).write_text(json.dumps(_answer(small_world, request_id="an older request")))
+
+    monkeypatch.setattr(match_replays.subprocess, "Popen", serve)
+    counts = match_replays.prepare([_lead(small_world)], UNTIL, wait=1)
+    assert counts["asked"] == 1 and counts["late"] == 1 and counts["accepted"] == 0 and _status(small_world) is None
+
+    def answer(*_args, **_kwargs):
+        req = json.loads(next((tool / "exchange" / "requests").glob("*.json")).read_text())
+        (results / name).write_text(json.dumps(_answer(small_world, request_id=req["request_id"])))
+
+    monkeypatch.setattr(match_replays.subprocess, "Popen", answer)
+    match_replays._set_setting(match_replays.ASKED_KEY, {})
+    assert match_replays.prepare([_lead(small_world)], UNTIL, wait=5)["accepted"] == 1 and _status(small_world) == "accepted"
+
+
+def test_a_failed_import_leaves_no_snapshot(app, tool, tmp_path, monkeypatch):
+    from app.services import save_jobs, save_import
+    save = tmp_path / "v1.fm"
+    save.write_bytes(b"1")
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("bad save")
+
+    monkeypatch.setattr(save_import, "import_save", broken)
+    with pytest.raises(RuntimeError):
+        save_jobs._import(save, False, lambda _text: None)
+    assert list((tool / "capture" / "snapshots").iterdir()) == []
+
+
+def test_a_match_still_to_come_is_not_asked_for(small_world, tool, monkeypatch):
+    _season(small_world)
+    monkeypatch.setattr(match_replays.subprocess, "Popen", lambda *a, **k: pytest.fail("no request expected"))
+    before = date.fromisoformat(str(_fixture(small_world)["date"])) - timedelta(days=1)
+    assert match_replays.prepare([_lead(small_world)], before, wait=0)["asked"] == 0
+
+
+def test_without_the_tool_nothing_happens(small_world, monkeypatch, tmp_path):
+    monkeypatch.setattr(match_replays, "read_archive_settings", lambda _folder: ArchiveSettings())
+    _season(small_world)
+    assert match_replays.prepare([_lead(small_world)], UNTIL)["asked"] == 0
+    save = tmp_path / "a.fm"
+    save.write_bytes(b"x")
+    assert match_replays.snapshot_save(save) is None
+    assert match_replays.capture_after_import(save, snapshot=None) is None
+
+
+def test_the_capture_reads_the_snapshot_the_import_read_and_a_failed_one_is_tried_again(app, tool, tmp_path):
+    first, second = tmp_path / "v1.fm", tmp_path / "v2.fm"
+    first.write_bytes(b"1")
+    second.write_bytes(b"2")
+    launcher = tool / "matchlab"
+    launcher.write_text("#!/bin/sh\necho broken >&2\nexit 1\n")
+    snap1 = match_replays.snapshot_save(first)
+    assert Path(snap1["snapshot"]).read_bytes() == b"1" and Path(snap1["snapshot"]).parent == tool / "capture" / "snapshots"
+    assert match_replays.capture_after_import(first, snapshot=snap1) == "match store not kept (1 to try again)"
+    assert [p["snapshot"] for p in match_replays._pending()] == [snap1["snapshot"]]
+    first.write_bytes(b"FM saved again")  # the retry still reads the bytes that were imported
+    launcher.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls"\nexit 0\n')
+    snap2 = match_replays.snapshot_save(second)
+    assert match_replays.capture_after_import(second, snapshot=snap2) is None
+    calls = [c.split() for c in (tool / "calls").read_text().splitlines()]
+    assert [(c[c.index("--save-name") + 1], c[-1]) for c in calls] == [("v1.fm", snap1["snapshot"]), ("v2.fm", snap2["snapshot"])]
+    assert match_replays._pending() == [] and not Path(snap1["snapshot"]).exists() and not Path(snap2["snapshot"]).exists()
+
+
+def test_a_save_that_changed_during_the_import_is_not_captured(app, tool, tmp_path):
+    save = tmp_path / "v1.fm"
+    save.write_bytes(b"1")
+    launcher = tool / "matchlab"
+    launcher.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/calls"\nexit 0\n')
+    snap = match_replays.snapshot_save(save)
+    save.write_bytes(b"FM saved over it")
+    os.utime(save, (5, 5))
+    assert match_replays.capture_after_import(save, snapshot=snap) == "match store not kept: the save changed during the import"
+    assert not (tool / "calls").exists() and not Path(snap["snapshot"]).exists() and match_replays._pending() == []
+    # a failed capture whose snapshot has gone is dropped, not tried for ever
+    match_replays._set_pending([{"save": str(save), "snapshot": str(tmp_path / "gone.fm"), "identity": [1, 1, 1], "why": "x", "at": "t"}])
+    assert match_replays.capture_after_import(save, snapshot=None) == "match store not kept (no snapshot of the save)"
+    assert match_replays._pending() == []
+
+
+def test_before_the_tables_exist_the_notebook_and_the_checker_go_on_without_replays(small_world, tool):
+    _season(small_world)
+    with small_world.begin() as c:
+        c.exec_driver_sql("drop table match_replay_shots")
+        c.exec_driver_sql("drop table match_replays")
+    with small_world.connect() as c:
+        assert match_replays.notebook_facts(c, 15) is None
+        assert fact_check.Checker(c, UNTIL, {"id": 15}).check(
+            {"sentence": "S.", "kind": "goal_kind", "player": "Sam Scorer", "shot": "header"}).verdict == "unknown"
+    match_replays.ensure_tables()
+    assert match_replays.keep_answer(_answer(small_world)) == "accepted"
