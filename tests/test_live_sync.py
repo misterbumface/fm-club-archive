@@ -69,6 +69,8 @@ def _live(tmp_path, save=SAVE, game_date="2063-07-05"):
         side integer, minute integer, added_time integer, kind integer, primary key (home_uid, away_uid, match_date, branch, seq))""")
     c.execute("""create table match_players (home_uid integer, away_uid integer, match_date text, branch integer, side integer, seq integer,
         person_uid integer, stats_json text, seen_on text, primary key (home_uid, away_uid, match_date, branch, side, seq))""")
+    c.execute("""create table person_moods (person_uid integer, game_date text, branch integer, morale integer, happiness integer,
+        sharpness integer, fatigue integer, condition integer, primary key (person_uid, game_date, branch))""")
     c.execute("create table person_status (person_uid integer, branch integer, status text, first_seen text, primary key (person_uid, branch, first_seen))")
     c.execute("""create table club_finances (club_uid integer, game_date text, branch integer, bank integer, transfer_budget integer,
         wage_budget integer, yearly_income integer, incomes_json text, primary key (club_uid, game_date, branch))""")
@@ -491,3 +493,33 @@ def test_the_plan_is_worked_out_once_in_the_background(small_world, tmp_path, mo
     c.commit(); c.close()
     release.clear(); release.set()
     assert live_sync.cached_plan(small_world, live, SAVE + ".fm", wait=5) is not ready and len(started) == 2
+
+
+def test_moods_follow_the_game_but_staff_get_only_happiness(small_world, tmp_path):
+    """Myers (a player) takes all five values, a fatigue of 680 included; the coach only his happiness (the game's 0
+    sharpness and condition for staff are placeholders); a morale of 0 is never written."""
+    COACH = 2009000002
+    with small_world.begin() as c:
+        c.execute(world.WorldPerson.__table__.insert(), [{"fm_uid": COACH, "name": "A Coach", "status": "staff", "as_of": AS_OF}])
+        c.execute(text("update people set status = 'player' where fm_uid = :m"), {"m": MYERS})
+        c.execute(text("insert into person_moods (person_uid, morale, happiness, sharpness, fatigue, condition, as_of) values"
+                       " (:m, 12, 60, 9000, -100, 9800, :d), (:c, null, 50, null, null, null, :d)"), {"m": MYERS, "c": COACH, "d": AS_OF.isoformat()})
+    live = _live(tmp_path)
+    c = sqlite3.connect(live)
+    c.executemany("insert into person_moods values (?, ?, 1, ?, ?, ?, ?, ?)", [
+        (MYERS, "2063-07-04", 9, 40, 8000, 680, 9000),
+        (MYERS, "2063-07-09", 1, 1, 1, 1, 1),  # after the game's day
+        (COACH, "2063-07-03", 0, 70, 0, 0, 0)])
+    c.commit(); c.close()
+
+    def moods():
+        with small_world.connect() as c:
+            return [tuple(r) for r in c.execute(text("select person_uid, morale, happiness, sharpness, fatigue, condition, as_of"
+                                                     " from person_moods order by 1"))]
+    before = moods()
+    live_sync.apply(small_world, live, SAVE + ".fm")
+    after = {r[0]: r[1:6] for r in moods()}
+    assert after[MYERS] == (9, 40, 8000, 680, 9000)
+    assert after[COACH] == (None, 70, None, None, None)
+    live_sync.undo_last(small_world)
+    assert moods() == before

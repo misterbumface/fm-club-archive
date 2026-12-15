@@ -64,6 +64,13 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    makes current every deal the game holds on its day that the person points to (linked), and national-team deals:
    a deal the archive has gets as_of and the dates it lacked; another is added. A deal that has ended is left as it is,
    so it is no longer current. Deals the game still lists unlinked (expired, 756 on the save's day) are left out.
+10. moods (round 18's step 11). person_moods is one row per person, the newest state: each sync sets it to the game's
+   on its day. A player takes all five values; anyone else only happiness: the game gives staff and player-staff
+   sharpness, fatigue and condition 0 and often morale 0 (22,000 of them on the save's day), placeholders that would
+   read as "completely unfit" (Georgina's warning: a missing value is not poor fitness). Values out of range are not
+   written. Fatigue: the save reader drops a player's fitness above 500 as another layout, but the running game holds
+   readings up to 680 that move day by day like the rest (Mohammed Sami, Ibrahim Kemal Aydas, Wolfgang Lanthaler on
+   22 Nov 2064), so up to 1,000 is taken.
 """
 
 from __future__ import annotations
@@ -129,6 +136,7 @@ class Plan:
     club_statuses: list[tuple] = field(default_factory=list)  # (uid, old, new)
     contracts: list[dict] = field(default_factory=list)  # contracts rows to add
     contract_refreshes: list[dict] = field(default_factory=list)  # {key, as_of, dates, old values}
+    moods: list[dict] = field(default_factory=list)  # {"action": add|change, row, old}
     problem: str | None = None  # why nothing can be synced
     reading: bool = False  # still being worked out (cached_plan): the settings page shows it when ready
 
@@ -137,7 +145,8 @@ class Plan:
         return (len(self.transfers) + len(self.scores) + len(self.team_stats) + len(self.injuries) + len(self.recovered)
                 + len(self.clubs) + len(self.teams) + len(self.fills) + len(self.feelings) + len(self.concerns)
                 + len(self.finances) + len(self.incomes) + len(self.goals) + len(self.match_players)
-                + len(self.person_statuses) + len(self.club_statuses) + len(self.contracts) + len(self.contract_refreshes))
+                + len(self.person_statuses) + len(self.club_statuses) + len(self.contracts) + len(self.contract_refreshes)
+                + len(self.moods))
 
     def counts(self) -> dict:
         return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
@@ -149,7 +158,8 @@ class Plan:
                 "finance days": len(self.finances), "income lines": len(self.incomes), "goals": len(self.goals),
                 "goal lists waiting": self.goals_waiting, "match players": len(self.match_players),
                 "person statuses": len(self.person_statuses), "club statuses": len(self.club_statuses),
-                "contracts added": len(self.contracts), "contracts kept current": len(self.contract_refreshes)}
+                "contracts added": len(self.contracts), "contracts kept current": len(self.contract_refreshes),
+                "moods added": sum(m["action"] == "add" for m in self.moods), "moods changed": sum(m["action"] == "change" for m in self.moods)}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -208,6 +218,7 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
         _plan_match_details(connection, live, newest["branch"], result)
         _plan_statuses(connection, live, newest["branch"], result)
         _plan_contracts(connection, live, newest["branch"], result)
+        _plan_moods(connection, live, newest["branch"], result)
     return result
 
 
@@ -614,6 +625,35 @@ def _plan_contracts(connection: Connection, live: sqlite3.Connection, branch: in
                                               **dates, "old": [_day(old.as_of), *(_day(getattr(old, d)) for d in CONTRACT_DATES)]})
 
 
+MOOD_FIELDS = ("morale", "happiness", "sharpness", "fatigue", "condition")
+MOOD_RANGES = {"morale": (1, 20), "happiness": (-100, 100), "sharpness": (0, 10_000), "fatigue": (-500, 1_000), "condition": (0, 10_000)}
+
+
+def _plan_moods(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    game = {r["person_uid"]: r for r in live.execute(
+        "select * from person_moods m where branch = ? and game_date = (select max(game_date) from person_moods"
+        " where person_uid = m.person_uid and branch = ? and game_date <= ?)", (branch, branch, result.live_date))}
+    status = dict(connection.execute(text("select fm_uid, status from people where status is not null")).all())
+    have = {r.person_uid: r for r in connection.execute(text(f"select person_uid, {', '.join(MOOD_FIELDS)}, as_of from person_moods"))}
+    for uid, r in game.items():
+        if uid not in status:
+            continue
+        kept = MOOD_FIELDS if status[uid] == "player" else ("happiness",)
+        new = {f: r[f] if f in kept and r[f] is not None and MOOD_RANGES[f][0] <= r[f] <= MOOD_RANGES[f][1] else None for f in MOOD_FIELDS}
+        old = have.get(uid)
+        if old is None:
+            if any(v is not None for v in new.values()):
+                result.moods.append({"action": "add", "person_uid": uid, **new, "as_of": result.live_date})
+            continue
+        if status[uid] != "player":  # only happiness is the game's; the rest stays as it is
+            new.update({f: getattr(old, f) for f in MOOD_FIELDS if f != "happiness"})
+        if new["happiness"] is None:
+            new["happiness"] = old.happiness
+        if any(new[f] != getattr(old, f) for f in MOOD_FIELDS) or _day(old.as_of) < result.live_date:
+            result.moods.append({"action": "change", "person_uid": uid, **new, "as_of": result.live_date,
+                                 "old": [*(getattr(old, f) for f in MOOD_FIELDS), _day(old.as_of)]})
+
+
 def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan:
     """Add what plan() finds, in one transaction, and write down each added row and each filled fixture."""
     with engine.begin() as connection:
@@ -697,6 +737,17 @@ def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan
             connection.execute(text("update contracts set as_of = :as_of, signed = :signed, joined = :joined, expires = :expires"
                                     " where person_uid = :person_uid and team_uid = :team_uid and wage = :wage"), result.contract_refreshes)
             log += [("contracts refresh", [r["person_uid"], r["team_uid"], r["wage"], *r["old"]]) for r in result.contract_refreshes]
+        added = [m for m in result.moods if m["action"] == "add"]
+        changed = [m for m in result.moods if m["action"] == "change"]
+        columns = ("person_uid", *MOOD_FIELDS, "as_of")
+        if added:
+            connection.execute(text(f"insert into person_moods ({', '.join(columns)}) values ({', '.join(':' + c for c in columns)})"),
+                               [{c: m[c] for c in columns} for m in added])
+            log += [("person_moods add", [m["person_uid"]]) for m in added]
+        if changed:
+            connection.execute(text(f"update person_moods set {', '.join(f'{c} = :{c}' for c in columns[1:])} where person_uid = :person_uid"),
+                               [{c: m[c] for c in columns} for m in changed])
+            log += [("person_moods change", [m["person_uid"], *m["old"]]) for m in changed]
         if result.transfers:
             marks = ", ".join(f":{c}" for c in TRANSFER_COLUMNS)
             connection.execute(text(f"insert into transfers ({', '.join(TRANSFER_COLUMNS)}) values ({marks})"), result.transfers)
@@ -755,6 +806,9 @@ UNDO = {
                               + " where person_uid = :k0 and seq = :k1",
     "person_concerns remove": f"insert into person_concerns ({', '.join(CONCERN_ROW)}) values ({', '.join(f':k{i}' for i in range(len(CONCERN_ROW)))})",
 }
+UNDO["person_moods add"] = "delete from person_moods where person_uid = :k0"
+UNDO["person_moods change"] = ("update person_moods set morale = :k1, happiness = :k2, sharpness = :k3, fatigue = :k4, condition = :k5,"
+                               " as_of = :k6 where person_uid = :k0")
 UNDO["contracts add"] = "delete from contracts where person_uid = :k0 and team_uid = :k1 and wage = :k2"
 UNDO["contracts refresh"] = ("update contracts set as_of = :k3, signed = :k4, joined = :k5, expires = :k6"
                              " where person_uid = :k0 and team_uid = :k1 and wage = :k2")
