@@ -275,7 +275,9 @@
 
     <form method="post" action="{{ url_for('settings.live_sync_now') }}" class="settings-panel" id="live-sync">
         <h2>Sync from game <small>the watcher reads the running game each day; this adds what it read to the archive</small></h2>
-        {% if live.problem %}
+        {% if live.reading %}
+        <p class="settings-hint" data-live-reading>Reading the game's data (a few seconds; this panel fills in by itself)…</p>
+        {% elif live.problem %}
         <p class="settings-hint">{{ live.problem }}</p>
         {% else %}
         <p>The newest save is of {{ live.since }}; the watcher has read up to {{ live.live_date }}.</p>
@@ -296,8 +298,21 @@
             {{ live_last.counts.get('transfers', 0) }} transfers, {{ live_last.counts.get('scores', 0) }} scores, {{ live_last.counts.get('team stats', 0) }} team stat lines, {{ live_last.counts.get('injuries', 0) }} injuries, {{ live_last.counts.get('recovered', 0) }} recovered, {{ live_last.counts.get('clubs', 0) }} clubs, {{ live_last.counts.get('teams', 0) }} teams, {{ live_last.counts.get('filled', 0) }} filled.</p>{% endif %}
         <footer class="settings-actions">
             {% if live_last %}<button type="submit" name="undo" value="1" class="btn">Take back the last sync</button>{% else %}<div></div>{% endif %}
-            <button type="submit" class="btn btn-primary" {{ 'disabled' if live.problem or not live.count }}>Sync from game</button></footer>
+            <button type="submit" class="btn btn-primary" {{ 'disabled' if live.reading or live.problem or not live.count }}>Sync from game</button></footer>
     </form>
+    {% if live.reading %}<script>
+    // The plan is worked out in the background: fetch the page again until it is ready, then swap only this panel in.
+    (function poll() {
+        setTimeout(async () => {
+            try {
+                const html = await (await fetch(location.pathname, {cache: 'no-store'})).text();
+                const fresh = new DOMParser().parseFromString(html, 'text/html').getElementById('live-sync');
+                if (fresh && !fresh.querySelector('[data-live-reading]')) { document.getElementById('live-sync').replaceWith(fresh); return; }
+            } catch (e) {}
+            poll();
+        }, 3000);
+    })();
+    </script>{% endif %}
     </div>
 </div>
 

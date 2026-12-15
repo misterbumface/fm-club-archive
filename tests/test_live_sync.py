@@ -465,3 +465,29 @@ def test_contracts_the_game_holds_become_current_and_are_taken_back(small_world,
     assert [tuple(r) for r in current] == [(MYERS, CHELSEA, "2066-06-30"), (NEWCOMER, ARSENAL, "2065-06-30")]
     live_sync.undo_last(small_world)
     assert deals() == before
+
+
+def test_the_plan_is_worked_out_once_in_the_background(small_world, tmp_path, monkeypatch):
+    """Visits while the plan is being worked out get Plan(reading=True) and start no second one; the next visit after it
+    is done gets the plan; it stays until the watcher's next daily sync."""
+    import threading
+    live = _live(tmp_path)
+    live_sync._CACHE.clear()
+    started, release, real = [], threading.Event(), live_sync.plan
+
+    def slow(*args):
+        started.append(1)
+        release.wait(5)
+        return real(*args)
+    monkeypatch.setattr(live_sync, "plan", slow)
+    assert live_sync.cached_plan(small_world, live, SAVE + ".fm", wait=0.05).reading
+    assert live_sync.cached_plan(small_world, live, SAVE + ".fm", wait=0.05).reading
+    release.set()
+    ready = live_sync.cached_plan(small_world, live, SAVE + ".fm", wait=5)
+    assert not ready.reading and ready.live_date == "2063-07-05" and len(started) == 1
+    assert live_sync.cached_plan(small_world, live, SAVE + ".fm", wait=0) is ready
+    c = sqlite3.connect(live)
+    c.execute("insert into syncs (game_date, save, branch) values ('2063-07-06', ?, 1)", (SAVE,))
+    c.commit(); c.close()
+    release.clear(); release.set()
+    assert live_sync.cached_plan(small_world, live, SAVE + ".fm", wait=5) is not ready and len(started) == 2

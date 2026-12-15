@@ -70,6 +70,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -129,6 +130,7 @@ class Plan:
     contracts: list[dict] = field(default_factory=list)  # contracts rows to add
     contract_refreshes: list[dict] = field(default_factory=list)  # {key, as_of, dates, old values}
     problem: str | None = None  # why nothing can be synced
+    reading: bool = False  # still being worked out (cached_plan): the settings page shows it when ready
 
     @property
     def count(self) -> int:
@@ -212,19 +214,57 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
 _CACHE: dict = {}
 
 
-def cached_plan(connection: Connection, live_file: Path | None, save_file: str | None) -> Plan:
-    """plan(), kept until the watcher's file, the archive's newest import or its newest sync changes (the injury part
-    reads about 1.4 million rows: the settings page should not pay that on every visit)."""
-    state = None
-    if live_file is not None:
-        synced = connection.execute(text("select max(id) from live_syncs")).scalar() if connection.execute(
-            text("select 1 from sqlite_master where name = 'live_syncs'")).first() else None
-        stat = live_file.stat()
-        state = (str(live_file), stat.st_mtime_ns, stat.st_size, save_file, synced,
-                 str(connection.execute(text("select max(imported_at) from saves")).scalar()))
-    if state is None or _CACHE.get("state") != state:
-        _CACHE.update(state=state, plan=plan(connection, live_file, save_file))
-    return _CACHE["plan"]
+def _plan_state(connection: Connection, live_file: Path | None, save_file: str | None) -> tuple | None:
+    """What a plan depends on: the watcher's newest daily sync (not its file's time: the watcher writes the day's
+    results every few seconds, and those wait a day anyway), the archive's newest sync and import, the save."""
+    if live_file is None:
+        return None
+    try:
+        with sqlite3.connect(f"file:{live_file}?mode=ro", uri=True) as live:
+            newest = live.execute("select max(rowid), max(game_date) from syncs").fetchone()
+    except sqlite3.Error:
+        newest = None
+    synced = connection.execute(text("select max(id) from live_syncs")).scalar() if connection.execute(
+        text("select 1 from sqlite_master where name = 'live_syncs'")).first() else None
+    return (str(live_file), newest, save_file, synced, str(connection.execute(text("select max(imported_at) from saves")).scalar()))
+
+
+_LOCK = threading.Lock()
+_WORK: dict = {}  # state: the thread working it out
+
+
+def _work_out(engine: Engine, live_file: Path | None, save_file: str | None, state: tuple | None) -> None:
+    try:
+        with engine.connect() as connection:
+            result = plan(connection, live_file, save_file)
+    except Exception as exc:  # shown on the settings page; the next visit tries again
+        result, state = Plan(problem=f"The live data could not be read: {exc}"), ("failed", state)
+    with _LOCK:
+        _CACHE.update(state=state, plan=result)
+
+
+def cached_plan(engine: Engine, live_file: Path | None, save_file: str | None, wait: float = 2.0) -> Plan:
+    """plan(), kept until what it depends on changes (_plan_state). Worked out once, in the background, however many
+    visits ask meanwhile: a visit waits up to `wait` seconds, then gets a Plan(reading=True) (the whole plan reads
+    about 3 million rows and takes 8 seconds or more on the live archive; the settings page must open at once)."""
+    with engine.connect() as connection:
+        state = _plan_state(connection, live_file, save_file)
+    with _LOCK:
+        if _CACHE.get("state") == state:
+            return _CACHE["plan"]
+        job = _WORK.get(state)
+        if job is None or not job.is_alive():
+            job = threading.Thread(target=_work_out, args=(engine, live_file, save_file, state), daemon=True, name="live-sync plan")
+            _WORK.clear()
+            _WORK[state] = job
+            job.start()
+    job.join(wait)
+    with _LOCK:
+        if _CACHE.get("state") == state:
+            return _CACHE["plan"]
+        if _CACHE.get("state") == ("failed", state):
+            return _CACHE["plan"]
+    return Plan(reading=True)
 
 
 def _plan_transfers(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:

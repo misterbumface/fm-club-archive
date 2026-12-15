@@ -96,9 +96,10 @@ def _live_panel(archive) -> dict:
     from app.services import live_sync
 
     try:
-        with db.engines[world_models.BIND].connect() as connection:
-            return {"live": live_sync.cached_plan(connection, live_sync.live_path(archive.matchlab_dir), archive.save_file),
-                    "live_last": live_sync.last_sync(connection)}
+        engine = db.engines[world_models.BIND]
+        found = live_sync.cached_plan(engine, live_sync.live_path(archive.matchlab_dir), archive.save_file)
+        with engine.connect() as connection:
+            return {"live": found, "live_last": live_sync.last_sync(connection)}
     except Exception as exc:  # the panel must never take the settings page down
         return {"live": live_sync.Plan(problem=f"The live data could not be read: {exc}"), "live_last": None}
 
