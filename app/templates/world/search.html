@@ -7,7 +7,7 @@
 {% if found %}
 <div class="grid">
 <section><h2>People <small>{{ found.people|length }}</small></h2><div class="card"><table>
-  {% for p in found.people %}<tr><td>{{ m.person(p.fm_uid, p.name) }}</td><td class="n muted">{{ p.birth_date or '' }}</td></tr>{% else %}<tr><td class="muted">None.</td></tr>{% endfor %}</table></div></section>
+  {% for p in found.people %}<tr><td>{{ m.person(p.fm_uid, p.name) }}{% if p.status and p.status not in ('player', 'player_staff') %} <small class="muted">{{ {'history': 'no longer in the game', 'staff': 'staff', 'filler': 'squad filler', 'player_staff': 'player-staff'}.get(p.status, p.status) }}</small>{% endif %}</td><td class="n muted">{{ p.birth_date or '' }}</td></tr>{% else %}<tr><td class="muted">None.</td></tr>{% endfor %}</table></div></section>
 <section><h2>Teams <small>{{ found.teams|length }}</small></h2><div class="card"><table>
   {% set lookup = {} %}{% for t in found.teams %}{% set _ = lookup.update({t.fm_uid: t}) %}{% endfor %}
   {% for t in found.teams %}<tr><td>{{ m.team(t.fm_uid, lookup) }}</td></tr>{% else %}<tr><td class="muted">None.</td></tr>{% endfor %}</table></div></section>

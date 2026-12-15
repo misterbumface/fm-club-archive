@@ -1852,11 +1852,17 @@ def _big_games(now: dict, followed: tuple[int, ...] = ()) -> list[dict]:
     return sorted(now["recent"], key=weight)[:TODAY_BIG_GAMES]
 
 
+PLAYERS = "(status is null or status in ('player', 'player_staff'))"  # a person who plays (null: status never read)
+ACTIVE_FIRST = "case when status in ('player', 'player_staff') or status is null then 0 when status = 'history' then 2 else 1 end"
+
+
 def search(connection: Connection, term: str, limit: int = 30) -> dict:
     like = f"%{term.strip()}%"
     return {
-        "people": _rows(connection, "select fm_uid, name, birth_date, nation_uid from people where name like :q "
-                                    "order by (name like :prefix) desc, length(name) limit :n", q=like, prefix=f"{term.strip()}%", n=limit),
+        # People the game still runs come first; history (names kept only for old records) last (live_sync.PERSON_STATUSES)
+        "people": _rows(connection, "select fm_uid, name, birth_date, nation_uid, status from people where name like :q "
+                                    f"order by {ACTIVE_FIRST}, (name like :prefix) desc, length(name) limit :n",
+                        q=like, prefix=f"{term.strip()}%", n=limit),
         "teams": _rows(connection, "select fm_uid, name, club_uid, nation_uid, age_limit from teams where name like :q "
                                    "and (club_uid is null or fm_uid = club_uid) "  # a club's other teams play no matches
                                    "order by age_limit is not null, length(name) limit :n", q=like, n=limit),
@@ -1883,7 +1889,7 @@ def nation(connection: Connection, uid: int) -> dict | None:
                                     "left join people p on p.fm_uid = g.scorer_uid where g.kind in (0, 2) and g.scorer_uid is not null "
                                     "and ((g.side = 0 and f.home_uid = :t) or (g.side = 1 and f.away_uid = :t)) "
                                     "group by 1 order by goals desc limit 15", t=senior["fm_uid"])
-    players = connection.execute(text("select count(*) from people where nation_uid = :uid"), {"uid": uid}).scalar()
+    players = connection.execute(text(f"select count(*) from people where nation_uid = :uid and {PLAYERS}"), {"uid": uid}).scalar()
     return {"nation": n, "sides": sides, "senior": senior, "results": results, "titles": titles, "scorers": scorers, "players": players}
 
 
@@ -2078,7 +2084,7 @@ def competition_groups(connection: Connection) -> list[dict]:
 
 
 def nation_index(connection: Connection) -> list[dict]:
-    return _rows(connection, "select n.*, (select count(*) from people p where p.nation_uid = n.fm_uid) players from nations n order by n.name")
+    return _rows(connection, f"select n.*, (select count(*) from people p where p.nation_uid = n.fm_uid and {PLAYERS}) players from nations n order by n.name")
 
 
 def award_index(connection: Connection) -> list[dict]:

@@ -245,6 +245,27 @@ def test_search_shows_only_the_first_team_of_a_club(small_world):
     assert [t["fm_uid"] for t in found["teams"]] == [CHELSEA]
 
 
+def test_search_puts_people_the_game_runs_first_and_names_the_others(small_world):
+    """Two Jon Nolans: the one at FC Dallas, and the one from Tranmere and Reading the game keeps only as a name."""
+    with small_world.begin() as c:
+        c.execute(world.WorldPerson.__table__.insert(), [
+            {"fm_uid": 28051648, "name": "Jon Nolan", "status": "history", "as_of": date(2063, 7, 1)},
+            {"fm_uid": 2002850050, "name": "Jon Nolan", "status": "player", "nation_uid": None, "as_of": date(2063, 7, 1)},
+            {"fm_uid": 2002065179, "name": "Jon Nolans Agent", "status": "agent", "as_of": date(2063, 7, 1)}])
+        found = q.search(c, "Jon Nolan")
+    assert [(p["fm_uid"], p["status"]) for p in found["people"]] == [(2002850050, "player"), (2002065179, "agent"), (28051648, "history")]
+
+
+def test_a_nation_counts_only_its_players(small_world):
+    with small_world.begin() as c:
+        nation = c.exec_driver_sql("select nation_uid from people where nation_uid is not null limit 1").scalar()
+        before = q.nation(c, nation)["players"]
+        c.execute(world.WorldPerson.__table__.insert(), [
+            {"fm_uid": 2002065618, "name": "Curtis Bonser", "status": "journalist", "nation_uid": nation, "as_of": date(2063, 7, 1)}])
+        assert q.nation(c, nation)["players"] == before
+        assert {n["fm_uid"]: n["players"] for n in q.nation_index(c)}[nation] == before
+
+
 def test_every_page_renders(pages, small_world):
     with small_world.connect() as c:
         final = c.exec_driver_sql("select id from fixtures where stage = 3034").scalar()
