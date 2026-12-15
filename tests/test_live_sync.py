@@ -366,31 +366,25 @@ def test_a_new_match_gets_goals_that_give_its_score_and_its_players(small_world,
                "xg_faced": 0.0}
     c.executemany("insert into match_players values (?, ?, ?, 1, ?, ?, ?, ?, ?)", [
         (CHELSEA, LIVERPOOL, "2063-07-02", 0, 0, 2002000001, json.dumps(keeper), "2063-07-02"),
-        (CHELSEA, LIVERPOOL, "2063-07-02", 0, 1, MYERS, json.dumps(striker), "2063-07-02")])
+        (CHELSEA, LIVERPOOL, "2063-07-02", 0, 1, MYERS, json.dumps(striker), "2063-07-02"),
+        (CHELSEA, LIVERPOOL, "2063-07-02", 0, 2, None, json.dumps({"played": 0}), "2063-07-02")])
     c.commit(); c.close()
     with small_world.connect() as c:
         plan = live_sync.plan(c, live, SAVE + ".fm")
     assert [(g["seq"], g["kind"], g["scorer_uid"]) for g in plan.goals] == [(0, 0, MYERS), (1, 3, MYERS), (2, 0, NEWCOMER), (3, 2, MYERS)]
-    assert plan.match_players == []  # line-ups wait (live_sync.LINE_UPS)
-    monkeypatch_on = live_sync.LINE_UPS
-    live_sync.LINE_UPS = True
-    try:
-        with small_world.connect() as c:
-            keeper_row, striker_row = live_sync.plan(c, live, SAVE + ".fm").match_players
-    finally:
-        live_sync.LINE_UPS = monkeypatch_on
-    assert keeper_row["start_position"] == "GK" and keeper_row["xg_faced"] == 1.2 and keeper_row["person_uid"] is None  # not in the archive
+    keeper_row, striker_row = plan.match_players  # the empty slot is left out
+    assert keeper_row["start_position"] == "GK" and keeper_row["xg_faced"] == 1.2 and keeper_row["person_uid"] == 2002000001  # a filler: kept
     assert striker_row["xg"] == 1.235 and striker_row["xg_faced"] is None and striker_row["distance"] == 10500.5 and striker_row["goals"] == 2
     live_sync.apply(small_world, live, SAVE + ".fm")
     with small_world.connect() as c:
         assert c.execute(text("select count(*) from goals where fixture_id = 9001")).scalar() == 4
-        assert c.execute(text("select count(*) from match_players where fixture_id = 9001")).scalar() == 0
+        assert c.execute(text("select count(*) from match_players where fixture_id = 9001")).scalar() == 2
     live_sync.undo_last(small_world)
     with small_world.connect() as c:
         assert c.execute(text("select count(*) from goals where fixture_id = 9001")).scalar() == 0
 
 
-def test_a_goal_by_a_scorer_the_archive_does_not_know_waits(small_world, tmp_path):
+def test_a_filler_scorer_keeps_the_games_number(small_world, tmp_path):
     _with_fixtures(small_world)
     live = _live(tmp_path)
     c = sqlite3.connect(live)
@@ -399,7 +393,7 @@ def test_a_goal_by_a_scorer_the_archive_does_not_know_waits(small_world, tmp_pat
     c.commit(); c.close()
     with small_world.connect() as c:
         plan = live_sync.plan(c, live, SAVE + ".fm")
-    assert plan.goals == [] and plan.goals_waiting == 1
+    assert [g["scorer_uid"] for g in plan.goals] == [MYERS, MYERS, 2009999999] and plan.goals_waiting == 0
 
 
 def test_a_goal_list_that_does_not_give_the_score_waits(small_world, tmp_path):

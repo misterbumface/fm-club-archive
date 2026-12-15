@@ -47,11 +47,11 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
 7. goals and players of new matches (round 18's steps 8 and 9). A match the archive has no goals for gets the
    watcher's list when its counted goals (normal, own goal, penalty: kinds 0-2) give the match's score side by side;
    disallowed goals and shoot-out kicks come with it, as the importer keeps them. The watcher has no assists: those
-   stay empty. A list with a scorer the archive does not know waits (the archive has no goal without its scorer).
-   Many lower-league games have no goal list in either source; they stay without.
-   Line-ups wait: on 15 Dec 2026 only 6 of 109 new matches had every player named (1,890 watcher lines without a
-   person, 420 people in neither the archive nor the watcher's player export), so LINE_UPS is off until the watcher
-   reads match players' identities. The code below writes them as the importer does once it is on.
+   stay empty. Many lower-league games have no goal list in either source; they stay without.
+   Scorers and players keep the game's number even when the archive has no person for it: the game makes filler
+   players for teams short of men and reuses their numbers, and the importer keeps those numbers too (15,448 goals
+   and 150,696 line-up rows of 2064 on 15 Dec 2026). A watcher line with no number is an empty slot (never played);
+   the importer writes none, so it is left out and the other lines keep their slot numbers.
 """
 
 from __future__ import annotations
@@ -450,7 +450,6 @@ def _plan_finances(connection: Connection, live: sqlite3.Connection, branch: int
                                    "as_of": days[-1]})
 
 
-LINE_UPS = False  # see 7. in the module text
 COUNTED = (0, 1, 2)  # fm_save Goal kinds that count: normal, own goal, penalty (3 not counted, 4/5 shoot-out kicks)
 GOAL_ROW = ("fixture_id", "seq", "scorer_uid", "side", "minute", "added_time", "kind", "assist_uid")
 
@@ -465,8 +464,6 @@ def _plan_match_details(connection: Connection, live: sqlite3.Connection, branch
         goals[(r["home_uid"], r["away_uid"], r["match_date"])].append(r)
     for r in live.execute("select * from match_players where branch = ? and match_date >= ? and match_date < ? order by side, seq", span):
         players[(r["home_uid"], r["away_uid"], r["match_date"])].append(r)
-    people = _known(connection, "people", {r["scorer_uid"] for rows in goals.values() for r in rows if r["scorer_uid"]}
-                    | {r["person_uid"] for rows in players.values() for r in rows if r["person_uid"]})
     for key in goals.keys() | players.keys():
         home, away, day = key
         f = connection.execute(text("select id, home_goals, away_goals, home_goals_after_extra_time, away_goals_after_extra_time"
@@ -481,21 +478,23 @@ def _plan_match_details(connection: Connection, live: sqlite3.Connection, branch
         if goals.get(key) and not connection.execute(text("select 1 from goals where fixture_id = :f"), {"f": f.id}).first():
             listed = goals[key]
             gives_score = tuple(sum(g["side"] == s and g["kind"] in COUNTED for g in listed) for s in (0, 1)) == final
-            if gives_score and all(g["scorer_uid"] in people for g in listed):
+            if gives_score:
                 result.goals += [{"fixture_id": f.id, "seq": g["seq"], "scorer_uid": g["scorer_uid"],
                                   "side": g["side"], "minute": g["minute"], "added_time": g["added_time"], "kind": g["kind"],
                                   "assist_uid": None} for g in listed]
             else:
                 result.goals_waiting += 1
-        if LINE_UPS and players.get(key) and not connection.execute(text("select 1 from match_players where fixture_id = :f"), {"f": f.id}).first():
+        if players.get(key) and not connection.execute(text("select 1 from match_players where fixture_id = :f"), {"f": f.id}).first():
             for r in players[key]:
                 s = json.loads(r["stats_json"])
+                if r["person_uid"] is None and not s.get("played"):
+                    continue  # an empty slot
                 start, end = fm_save.position_name(s.get("start_slot") or 0), fm_save.position_name(s.get("end_slot") or 0)
                 keeper = "GK" in (start, end) or bool(sum(s.get(k) or 0 for k in ("saves_held", "saves_parried", "saves_tipped", "goals_conceded")))
                 keeper_xg = keeper or bool(s.get("xg_faced") or s.get("xg_on_target_faced"))
                 result.match_players.append({
                     **{k: s.get(k) or 0 for k in MATCH_PLAYER_FIGURES}, "fixture_id": f.id, "side": r["side"], "seq": r["seq"],
-                    "person_uid": r["person_uid"] if r["person_uid"] in people else None, "played": int(bool(s.get("played"))),
+                    "person_uid": r["person_uid"], "played": int(bool(s.get("played"))),
                     "rating": s.get("rating") or None, "distance": s.get("distance") or None, "xg": round(s.get("xg") or 0, 3),
                     "shirt_number": s.get("shirt_number") or None, "xa": s.get("xa"),
                     "xg_faced": s.get("xg_faced") if keeper_xg else None, "xg_on_target_faced": s.get("xg_on_target_faced") if keeper_xg else None,
