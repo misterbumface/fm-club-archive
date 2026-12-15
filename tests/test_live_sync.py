@@ -53,8 +53,45 @@ def _live(tmp_path, save=SAVE, game_date="2063-07-05"):
     ])
     c.executemany("insert into match_teams values (?,?,?,?,?,?,?)", [
         (CHELSEA, LIVERPOOL, "2063-07-02", 1, side, json.dumps(stats), "2063-07-02") for side in (0, 1)])
+    c.executescript("""
+        create table injuries (person_uid integer, branch integer, seq integer, code integer, injured_on text, days integer, kind integer,
+          cause integer, treatment integer, team_number integer, seen_on text, name text, primary key (person_uid, branch, seq));
+        create table teams (team_uid integer, branch integer, club_uid integer, nation_uid integer, number integer, name text, own_name text,
+          own_short_name text, age_limit integer, reputation integer, stadium_uid integer, first_seen text, last_seen text,
+          primary key (team_uid, branch, first_seen));
+    """)
+    c.execute("insert into teams (team_uid, branch, number, last_seen) values (?, 1, 7, '2063-07-05')", (CHELSEA,))
     c.commit(); c.close()
     return path
+
+
+NEWCOMER = 2009000001
+
+
+def _with_injuries(small_world, live):
+    """Myers: a cold both know, a twisted ankle the archive holds as current (30 days expected), a flu only the watcher has
+    from before the save (waits), a tight calf after the save (added). The newcomer has no injuries in the archive."""
+    with small_world.begin() as c:
+        c.execute(world.WorldPerson.__table__.insert(), [{"fm_uid": NEWCOMER, "name": "New Comer", "as_of": AS_OF}])
+        c.execute(world.WorldInjury.__table__.insert(), [
+            {"person_uid": MYERS, "seq": 0, "injury": "cold", "injured_on": date(2060, 1, 1), "days": 4, "severity": "Minor", "current": 0, "as_of": AS_OF},
+            {"person_uid": MYERS, "seq": 1, "injury": "twisted ankle", "injured_on": date(2063, 6, 20), "days": 30, "severity": "Major",
+             "current": 1, "as_of": AS_OF}])
+    c = sqlite3.connect(live)
+    c.executemany("insert into injuries (person_uid, branch, seq, injured_on, days, kind, cause, treatment, team_number, name)"
+                  " values (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        (MYERS, 0, "2060-01-01", 4, 3, 0, 0, 0xFFFFFFFF, "cold"),
+        (MYERS, 1, "2061-02-02", 6, 3, 0, 0, 0xFFFFFFFF, "flu"),
+        (MYERS, 2, "2063-06-20", 12, 1, 12, 1, 7, "twisted ankle"),
+        (MYERS, 3, "2063-07-02", 3, 3, 5, 1, 0xFFFFFFFF, "tight calf"),
+        (NEWCOMER, 0, "2058-03-03", 40, 1, 1, 2, 99, "broken leg")])
+    c.commit(); c.close()
+
+
+def _injuries(small_world, uid):
+    with small_world.connect() as c:
+        return [tuple(r) for r in c.execute(text("select seq, injury, days, severity, place, cause, treatment, team_uid, current"
+                                                 " from injuries where person_uid = :u order by seq"), {"u": uid})]
 
 
 def _with_fixtures(small_world):
@@ -154,3 +191,20 @@ def test_a_score_the_archive_has_is_never_overwritten(small_world, tmp_path):
     live_sync.apply(small_world, _live(tmp_path), SAVE + ".fm")
     with small_world.connect() as c:
         assert c.execute(text("select home_goals, away_goals from fixtures where id = 9001")).one() == (3, 3)
+
+
+def test_injuries_fill_missing_histories_and_heal_the_current_ones(small_world, tmp_path):
+    live = _live(tmp_path)
+    _with_injuries(small_world, live)
+    before = _injuries(small_world, MYERS)
+    with small_world.connect() as c:
+        plan = live_sync.plan(c, live, SAVE + ".fm")
+    assert (len(plan.injuries), len(plan.recovered), plan.injuries_waiting) == (2, 1, 1)
+    live_sync.apply(small_world, live, SAVE + ".fm")
+    assert _injuries(small_world, MYERS) == [
+        (0, "cold", 4, "Minor", None, None, None, None, 0),
+        (1, "twisted ankle", 12, "Moderate", "In match", "Being tackled", "Physio", CHELSEA, 0),  # over it: the real time out
+        (2, "tight calf", 3, "Slight", "In training", "Sprinting", "Physio", None, 0)]
+    assert _injuries(small_world, NEWCOMER) == [(0, "broken leg", 40, "Major", "In match", "Impact from player", "Specialist", None, 0)]
+    live_sync.undo_last(small_world)
+    assert _injuries(small_world, MYERS) == before and _injuries(small_world, NEWCOMER) == []

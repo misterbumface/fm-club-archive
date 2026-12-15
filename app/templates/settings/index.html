@@ -282,11 +282,12 @@
         <ul class="settings-hint">
             <li>{{ live.transfers|length }} new transfer{{ '' if live.transfers|length == 1 else 's' }}{% if live.transfers %}, {{ live.transfers[0].date }} to {{ live.transfers[-1].date }}{% endif %}{% if live.transfers_waiting %}; {{ live.transfers_waiting }} wait for their player or team{% endif %}</li>
             <li>{{ live.scores|length }} match score{{ '' if live.scores|length == 1 else 's' }} and {{ live.team_stats|length }} team stat line{{ '' if live.team_stats|length == 1 else 's' }}{% if live.matches_waiting %}; {{ live.matches_waiting }} match{{ '' if live.matches_waiting == 1 else 'es' }} without a fixture in the archive wait{% endif %}. Games of {{ live.live_date }} wait a day.</li>
+            <li>{{ '{:,}'.format(live.injuries|length) }} past injur{{ 'y' if live.injuries|length == 1 else 'ies' }} to add; {{ live.recovered|length }} player{{ '' if live.recovered|length == 1 else 's' }} over an injury the archive still shows as current{% if live.injuries_waiting %}; {{ live.injuries_waiting }} older injur{{ 'y' if live.injuries_waiting == 1 else 'ies' }} wait for review{% endif %}. New injuries show once healed.</li>
         </ul>
         <p class="settings-hint">A sync only adds rows and fills empty scores; it never overwrites or removes anything. The last sync can be taken back.</p>
         {% endif %}
         {% if live_last %}<p class="settings-hint">Last sync {{ live_last.synced_at[:16].replace('T', ' ') }}, up to {{ live_last.live_date }}:
-            {{ live_last.counts.get('transfers', 0) }} transfers, {{ live_last.counts.get('scores', 0) }} scores, {{ live_last.counts.get('team stats', 0) }} team stat lines.</p>{% endif %}
+            {{ live_last.counts.get('transfers', 0) }} transfers, {{ live_last.counts.get('scores', 0) }} scores, {{ live_last.counts.get('team stats', 0) }} team stat lines, {{ live_last.counts.get('injuries', 0) }} injuries, {{ live_last.counts.get('recovered', 0) }} recovered.</p>{% endif %}
         <footer class="settings-actions">
             {% if live_last %}<button type="submit" name="undo" value="1" class="btn">Take back the last sync</button>{% else %}<div></div>{% endif %}
             <button type="submit" class="btn btn-primary" {{ 'disabled' if live.problem or not live.count }}>Sync from game</button></footer>

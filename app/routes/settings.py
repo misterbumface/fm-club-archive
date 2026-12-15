@@ -97,7 +97,7 @@ def _live_panel(archive) -> dict:
 
     try:
         with db.engines[world_models.BIND].connect() as connection:
-            return {"live": live_sync.plan(connection, live_sync.live_path(archive.matchlab_dir), archive.save_file),
+            return {"live": live_sync.cached_plan(connection, live_sync.live_path(archive.matchlab_dir), archive.save_file),
                     "live_last": live_sync.last_sync(connection)}
     except Exception as exc:  # the panel must never take the settings page down
         return {"live": live_sync.Plan(problem=f"The live data could not be read: {exc}"), "live_last": None}
@@ -253,7 +253,8 @@ def live_sync_now():
         flash(result.problem, "error")
     else:
         c = result.counts()
-        flash(f"Synced to {result.live_date}: {c['transfers']} transfers, {c['scores']} match scores, {c['team stats']} team stat lines."
+        flash(f"Synced to {result.live_date}: {c['transfers']} transfers, {c['scores']} match scores, {c['team stats']} team stat lines,"
+              f" {c['injuries']} past injuries, {c['recovered']} players over an injury."
               + (f" {c['transfers waiting']} transfers wait for their player or team." if c["transfers waiting"] else ""), "success")
     return redirect(url_for("settings.index", _anchor="live-sync"))
 

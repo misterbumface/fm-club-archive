@@ -15,18 +15,28 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    fixture is in the archive already, without a score: the sync fills its score, extra time, penalties and crowd, and
    adds the teams' stats. On 15 Dec 2026 all 239,045 matches in both agreed on all eight score fields, and all 1,340
    team stat lines on every figure. A match of the watcher's newest day waits a day (round 18: games still running).
+3. injuries. The watcher reads each player's finished injuries (not the current ones). On 15 Dec 2026 the 545,357 past
+   injuries both had agreed on name, date, days, severity, place, cause and treatment; 27,748 players had no past
+   injuries in the archive at all (the save reader missed their links: round 17). The sync adds the whole history of a
+   player without one, and newer finished injuries of the others. A finished injury the archive still holds as current
+   (same name and date) is one the player has got over: that row stops being current and takes the real time out; its
+   old values are written down for taking back. An older injury the archive lacks for a player who has a history waits
+   for review (the archive's history and the watcher's disagree there, as for Julián Rojas).
 """
 
 from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
+
+from app.services import fm_save
 
 LIVE_FILE = Path("living") / "living.sqlite3"
 CLUB_KINDS = 15  # fm_save.TRANSFER_KINDS go up to 15; higher kinds are other movements the importer skips
@@ -37,6 +47,8 @@ SCORE = {  # fixtures column: the watcher's results column
     "home_goals_after_extra_time": "home_aet", "away_goals_after_extra_time": "away_aet",
     "home_penalties": "home_pens", "away_penalties": "away_pens", "attendance": "attendance", "away_fans": "away_fans",
 }
+INJURY_FIELDS = ("days", "severity", "place", "cause", "treatment", "team_uid")  # what recovering changes (and taking back restores)
+NO_TEAM = (None, -1, 0xFFFFFFFF)
 TEAM_STATS = ("squad", "passes", "passes_completed", "corners", "woodwork", "clear_cut_chances", "fouls", "yellow_cards", "red_cards")
 
 LOG_TABLES = """
@@ -56,15 +68,19 @@ class Plan:
     scores: list[dict] = field(default_factory=list)  # {"id": fixture, fixtures column: value}
     team_stats: list[dict] = field(default_factory=list)  # match_teams rows
     matches_waiting: int = 0  # results without a fixture in the archive
+    injuries: list[dict] = field(default_factory=list)  # injuries rows to add
+    recovered: list[dict] = field(default_factory=list)  # {"person_uid", "seq", new values, "old": old values}
+    injuries_waiting: int = 0  # older injuries the archive lacks for a player with a history: for review
     problem: str | None = None  # why nothing can be synced
 
     @property
     def count(self) -> int:
-        return len(self.transfers) + len(self.scores) + len(self.team_stats)
+        return len(self.transfers) + len(self.scores) + len(self.team_stats) + len(self.injuries) + len(self.recovered)
 
     def counts(self) -> dict:
         return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
-                "team stats": len(self.team_stats), "matches waiting": self.matches_waiting}
+                "team stats": len(self.team_stats), "matches waiting": self.matches_waiting, "injuries": len(self.injuries),
+                "recovered": len(self.recovered), "injuries waiting": self.injuries_waiting}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -116,7 +132,26 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
             return result
         _plan_transfers(connection, live, newest["branch"], result)
         _plan_matches(connection, live, newest["branch"], result)
+        _plan_injuries(connection, live, newest["branch"], result)
     return result
+
+
+_CACHE: dict = {}
+
+
+def cached_plan(connection: Connection, live_file: Path | None, save_file: str | None) -> Plan:
+    """plan(), kept until the watcher's file, the archive's newest import or its newest sync changes (the injury part
+    reads about 1.4 million rows: the settings page should not pay that on every visit)."""
+    state = None
+    if live_file is not None:
+        synced = connection.execute(text("select max(id) from live_syncs")).scalar() if connection.execute(
+            text("select 1 from sqlite_master where name = 'live_syncs'")).first() else None
+        stat = live_file.stat()
+        state = (str(live_file), stat.st_mtime_ns, stat.st_size, save_file, synced,
+                 str(connection.execute(text("select max(imported_at) from saves")).scalar()))
+    if state is None or _CACHE.get("state") != state:
+        _CACHE.update(state=state, plan=plan(connection, live_file, save_file))
+    return _CACHE["plan"]
 
 
 def _plan_transfers(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
@@ -162,6 +197,53 @@ def _plan_matches(connection: Connection, live: sqlite3.Connection, branch: int,
                                           **{k: stats.get(k) for k in TEAM_STATS}, "as_of": result.live_date})
 
 
+def _plan_injuries(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    people = {uid for (uid,) in connection.execute(text("select fm_uid from people"))}
+    teams = {uid for (uid,) in connection.execute(text("select fm_uid from teams"))}
+    number_to_team = {n: uid for uid, n in live.execute("select team_uid, number from teams where branch = ? order by last_seen", (branch,))}
+    past: dict[int, Counter] = defaultdict(Counter)
+    current: dict[int, list] = defaultdict(list)
+    last_seq: dict[int, int] = {}
+    for uid, seq, name, day, days, now in connection.execute(text("select person_uid, seq, injury, injured_on, days, current from injuries")):
+        day = str(day)[:10] if day is not None else None
+        last_seq[uid] = max(last_seq.get(uid, -1), seq)
+        if now:
+            current[uid].append((seq, name, day))
+        else:
+            past[uid][(name, day, days)] += 1
+    found: dict[int, list] = defaultdict(list)
+    for row in live.execute("select person_uid, name, injured_on, days, kind, cause, treatment, team_number from injuries"
+                            " where branch = ? order by person_uid, seq", (branch,)):
+        if row["person_uid"] in people and row["name"]:
+            found[row["person_uid"]].append(row)
+    for uid, rows in found.items():
+        missing = Counter((r["name"], r["injured_on"], r["days"]) for r in rows) - past.get(uid, Counter())
+        if not missing:
+            continue
+        open_ = list(current.get(uid, ()))
+        for r in rows:
+            key = (r["name"], r["injured_on"], r["days"])
+            if not missing[key]:
+                continue
+            missing[key] -= 1
+            team = None if r["team_number"] in NO_TEAM else r["team_number"]
+            injury = fm_save.Injury(r["name"], None, r["days"], r["cause"], r["treatment"], r["kind"], team)
+            team_uid = number_to_team.get(team) if team is not None else None
+            values = {"days": r["days"], "severity": injury.severity, "place": injury.place,
+                      "cause": fm_save.INJURY_CAUSES.get(r["cause"]), "treatment": fm_save.INJURY_TREATMENTS.get(r["treatment"]),
+                      "team_uid": team_uid if team_uid and team_uid in teams else None}
+            healed = next((o for o in open_ if o[1] == r["name"] and o[2] == r["injured_on"]), None)
+            if healed is not None:
+                open_.remove(healed)
+                result.recovered.append({"person_uid": uid, "seq": healed[0], **values})
+            elif uid not in past or (r["injured_on"] or "") > result.since:
+                last_seq[uid] = last_seq.get(uid, -1) + 1
+                result.injuries.append({"person_uid": uid, "seq": last_seq[uid], "injury": r["name"], "injured_on": r["injured_on"],
+                                        **values, "current": 0, "as_of": result.live_date})
+            else:
+                result.injuries_waiting += 1
+
+
 def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan:
     """Add what plan() finds, in one transaction, and write down each added row and each filled fixture."""
     with engine.begin() as connection:
@@ -184,6 +266,18 @@ def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan
             connection.execute(text(f"insert into match_teams ({', '.join(columns)}) values ({', '.join(':' + c for c in columns)})"),
                                result.team_stats)
             log += [("match_teams", [r["fixture_id"], r["side"]]) for r in result.team_stats]
+        if result.injuries:
+            columns = ("person_uid", "seq", "injury", "injured_on") + INJURY_FIELDS + ("current", "as_of")
+            connection.execute(text(f"insert into injuries ({', '.join(columns)}) values ({', '.join(':' + c for c in columns)})"),
+                               result.injuries)
+            log += [("injuries", [r["person_uid"], r["seq"]]) for r in result.injuries]
+        for r in result.recovered:
+            old = connection.execute(text(f"select {', '.join(INJURY_FIELDS)}, as_of from injuries where person_uid = :person_uid and seq = :seq"),
+                                     r).one()
+            sets = ", ".join(f"{c} = :{c}" for c in INJURY_FIELDS)
+            connection.execute(text(f"update injuries set {sets}, current = 0, as_of = :as_of where person_uid = :person_uid and seq = :seq"),
+                               r | {"as_of": result.live_date})
+            log.append(("injuries recovered", [r["person_uid"], r["seq"], *[str(v) if hasattr(v, "isoformat") else v for v in old]]))
         counts = result.counts() | {"newest import": str(connection.execute(text("select max(imported_at) from saves")).scalar())}
         sync_id = connection.execute(text("insert into live_syncs (synced_at, live_date, counts) values (:at, :d, :c)"), {
             "at": datetime.now().isoformat(timespec="seconds"), "d": result.live_date, "c": json.dumps(counts)}).lastrowid
@@ -203,6 +297,9 @@ UNDO = {
     "transfers": "delete from transfers where person_uid = :k0 and date = :k1 and kind = :k2 and from_uid = :k3 and to_uid = :k4",
     "fixtures": "update fixtures set " + ", ".join(f"{c} = null" for c in SCORE) + " where id = :k0",
     "match_teams": "delete from match_teams where fixture_id = :k0 and side = :k1",
+    "injuries": "delete from injuries where person_uid = :k0 and seq = :k1",
+    "injuries recovered": "update injuries set current = 1, " + ", ".join(f"{c} = :k{i + 2}" for i, c in enumerate(INJURY_FIELDS + ("as_of",)))
+                          + " where person_uid = :k0 and seq = :k1",
 }
 
 
