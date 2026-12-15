@@ -252,8 +252,9 @@ def live_sync_now():
     if result.problem:
         flash(result.problem, "error")
     else:
-        flash(f"Synced to {result.live_date}: {result.count} new transfer{'s' if result.count != 1 else ''}"
-              + (f"; {result.transfers_waiting} wait for their player or team." if result.transfers_waiting else "."), "success")
+        c = result.counts()
+        flash(f"Synced to {result.live_date}: {c['transfers']} transfers, {c['scores']} match scores, {c['team stats']} team stat lines."
+              + (f" {c['transfers waiting']} transfers wait for their player or team." if c["transfers waiting"] else ""), "success")
     return redirect(url_for("settings.index", _anchor="live-sync"))
 
 

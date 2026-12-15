@@ -4,13 +4,17 @@ The private match lab's watcher (``living/watch.py`` in the folder archive.json 
 running game once per game day into its own database, ``living/living.sqlite3``. Nothing goes from there into the
 archive by itself: Settings > Archive shows what a sync would add, and the curator's button adds it.
 
-A sync only adds rows the archive does not have; it never changes or deletes one. Each row it adds is written down
-(``live_sync_rows``), so the last sync can be taken back exactly.
+A sync adds rows the archive does not have and fills fields the archive left empty; it never overwrites or deletes
+anything. Each row it adds or fills is written down (``live_sync_rows``), so the last sync can be taken back exactly.
 
 Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
 1. transfers: the moves after the newest save's date. Every archive move from 2062 on was among the watcher's, with
    the same fees, so a newer move is safe to add. Kinds above 15 stay out, as the save importer leaves them out. A
    move whose player or team the archive does not know yet waits (it would show nowhere).
+2. scores and team stats of new matches. A save lists the season's games before they are played, so a new match's
+   fixture is in the archive already, without a score: the sync fills its score, extra time, penalties and crowd, and
+   adds the teams' stats. On 15 Dec 2026 all 239,045 matches in both agreed on all eight score fields, and all 1,340
+   team stat lines on every figure. A match of the watcher's newest day waits a day (round 18: games still running).
 """
 
 from __future__ import annotations
@@ -28,10 +32,16 @@ LIVE_FILE = Path("living") / "living.sqlite3"
 CLUB_KINDS = 15  # fm_save.TRANSFER_KINDS go up to 15; higher kinds are other movements the importer skips
 TRANSFER_KEY = ("person_uid", "date", "kind", "from_uid", "to_uid")
 TRANSFER_COLUMNS = TRANSFER_KEY + ("squad_uid", "fee", "fee_with_add_ons")
+SCORE = {  # fixtures column: the watcher's results column
+    "home_goals": "home_goals", "away_goals": "away_goals",
+    "home_goals_after_extra_time": "home_aet", "away_goals_after_extra_time": "away_aet",
+    "home_penalties": "home_pens", "away_penalties": "away_pens", "attendance": "attendance", "away_fans": "away_fans",
+}
+TEAM_STATS = ("squad", "passes", "passes_completed", "corners", "woodwork", "clear_cut_chances", "fouls", "yellow_cards", "red_cards")
 
 LOG_TABLES = """
 create table if not exists live_syncs (id integer primary key, synced_at text not null, live_date text, counts text);
-create table if not exists live_sync_rows (sync_id integer not null, table_name text not null, row_key text not null);
+create table if not exists live_sync_rows (sync_id integer not null, table_name text not null, row_key text not null)
 """
 
 
@@ -43,11 +53,18 @@ class Plan:
     since: str | None = None  # the newest save's game date
     transfers: list[dict] = field(default_factory=list)
     transfers_waiting: int = 0  # moves whose player or team the archive does not know yet
+    scores: list[dict] = field(default_factory=list)  # {"id": fixture, fixtures column: value}
+    team_stats: list[dict] = field(default_factory=list)  # match_teams rows
+    matches_waiting: int = 0  # results without a fixture in the archive
     problem: str | None = None  # why nothing can be synced
 
     @property
     def count(self) -> int:
-        return len(self.transfers)
+        return len(self.transfers) + len(self.scores) + len(self.team_stats)
+
+    def counts(self) -> dict:
+        return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
+                "team stats": len(self.team_stats), "matches waiting": self.matches_waiting}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -97,10 +114,16 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
             return result
         if result.live_date <= result.since:
             return result
-        rows = [dict(r) for r in live.execute(
-            "select person_uid, date, kind, ifnull(from_uid, 0) from_uid, ifnull(to_uid, 0) to_uid, nullif(squad_uid, 0) squad_uid,"
-            " fee, fee_with_add_ons from transfers where branch = ? and date >= ? and kind <= ? order by date, person_uid",
-            (newest["branch"], result.since, CLUB_KINDS))]
+        _plan_transfers(connection, live, newest["branch"], result)
+        _plan_matches(connection, live, newest["branch"], result)
+    return result
+
+
+def _plan_transfers(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    rows = [dict(r) for r in live.execute(
+        "select person_uid, date, kind, ifnull(from_uid, 0) from_uid, ifnull(to_uid, 0) to_uid, nullif(squad_uid, 0) squad_uid,"
+        " fee, fee_with_add_ons from transfers where branch = ? and date >= ? and kind <= ? order by date, person_uid",
+        (branch, result.since, CLUB_KINDS))]
     people = _known(connection, "people", {r["person_uid"] for r in rows})
     teams = _known(connection, "teams", {r[k] for r in rows for k in ("from_uid", "to_uid", "squad_uid") if r[k]})
     for row in rows:
@@ -110,28 +133,62 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
         if row["squad_uid"] not in teams:
             row["squad_uid"] = None
         there = connection.execute(text("select 1 from transfers where person_uid = :person_uid and date = :date and kind = :kind"
-                                         " and from_uid = :from_uid and to_uid = :to_uid"), row).first()
+                                        " and from_uid = :from_uid and to_uid = :to_uid"), row).first()
         if there is None:
             result.transfers.append(row)
-    return result
+
+
+def _plan_matches(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    results = live.execute(f"select home_uid, away_uid, match_date, {', '.join(SCORE.values())} from results"
+                           " where branch = ? and match_date >= ? and match_date < ? order by match_date",
+                           (branch, result.since, result.live_date)).fetchall()
+    sides = {}
+    for r in live.execute("select home_uid, away_uid, match_date, side, stats_json from match_teams"
+                          " where branch = ? and match_date >= ? and match_date < ?", (branch, result.since, result.live_date)):
+        sides.setdefault((r["home_uid"], r["away_uid"], r["match_date"]), []).append((r["side"], json.loads(r["stats_json"])))
+    for r in results:
+        fixture = connection.execute(text("select id, home_goals from fixtures where date = :d and home_uid = :h and away_uid = :a"),
+                                     {"d": r["match_date"], "h": r["home_uid"], "a": r["away_uid"]}).first()
+        if fixture is None:
+            result.matches_waiting += 1
+            continue
+        if fixture.home_goals is None and r["home_goals"] is not None:
+            result.scores.append({"id": fixture.id, **{column: r[ours] for column, ours in SCORE.items()}})
+        have = {s for (s,) in connection.execute(text("select side from match_teams where fixture_id = :f"), {"f": fixture.id})}
+        for side, stats in sides.get((r["home_uid"], r["away_uid"], r["match_date"]), []):
+            if side not in have and stats.get("squad") is not None:
+                result.team_stats.append({"fixture_id": fixture.id, "side": side,
+                                          "team_uid": r["home_uid"] if side == 0 else r["away_uid"],
+                                          **{k: stats.get(k) for k in TEAM_STATS}, "as_of": result.live_date})
 
 
 def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan:
-    """Add what plan() finds, in one transaction, and write down each added row."""
+    """Add what plan() finds, in one transaction, and write down each added row and each filled fixture."""
     with engine.begin() as connection:
         for statement in LOG_TABLES.strip().split(";\n"):
             connection.exec_driver_sql(statement)
         result = plan(connection, live_file, save_file)
         if result.problem or not result.count:
             return result
-        marks = ", ".join(f":{c}" for c in TRANSFER_COLUMNS)
-        connection.execute(text(f"insert into transfers ({', '.join(TRANSFER_COLUMNS)}) values ({marks})"), result.transfers)
+        log = []
+        if result.transfers:
+            marks = ", ".join(f":{c}" for c in TRANSFER_COLUMNS)
+            connection.execute(text(f"insert into transfers ({', '.join(TRANSFER_COLUMNS)}) values ({marks})"), result.transfers)
+            log += [("transfers", [r[c] for c in TRANSFER_KEY]) for r in result.transfers]
+        if result.scores:
+            sets = ", ".join(f"{c} = :{c}" for c in SCORE)
+            connection.execute(text(f"update fixtures set {sets} where id = :id and home_goals is null"), result.scores)
+            log += [("fixtures", [r["id"]]) for r in result.scores]
+        if result.team_stats:
+            columns = ("fixture_id", "side", "team_uid") + TEAM_STATS + ("as_of",)
+            connection.execute(text(f"insert into match_teams ({', '.join(columns)}) values ({', '.join(':' + c for c in columns)})"),
+                               result.team_stats)
+            log += [("match_teams", [r["fixture_id"], r["side"]]) for r in result.team_stats]
+        counts = result.counts() | {"newest import": str(connection.execute(text("select max(imported_at) from saves")).scalar())}
         sync_id = connection.execute(text("insert into live_syncs (synced_at, live_date, counts) values (:at, :d, :c)"), {
-            "at": datetime.now().isoformat(timespec="seconds"), "d": result.live_date,
-            "c": json.dumps({"transfers": result.count, "transfers waiting": result.transfers_waiting,
-                             "newest import": str(connection.execute(text("select max(imported_at) from saves")).scalar())})}).lastrowid
-        connection.execute(text("insert into live_sync_rows (sync_id, table_name, row_key) values (:s, 'transfers', :k)"),
-                           [{"s": sync_id, "k": json.dumps([r[c] for c in TRANSFER_KEY])} for r in result.transfers])
+            "at": datetime.now().isoformat(timespec="seconds"), "d": result.live_date, "c": json.dumps(counts)}).lastrowid
+        connection.execute(text("insert into live_sync_rows (sync_id, table_name, row_key) values (:s, :t, :k)"),
+                           [{"s": sync_id, "t": table, "k": json.dumps(key)} for table, key in log])
     return result
 
 
@@ -142,19 +199,25 @@ def last_sync(connection: Connection) -> dict | None:
     return dict(row, counts=json.loads(row["counts"] or "{}")) if row else None
 
 
+UNDO = {
+    "transfers": "delete from transfers where person_uid = :k0 and date = :k1 and kind = :k2 and from_uid = :k3 and to_uid = :k4",
+    "fixtures": "update fixtures set " + ", ".join(f"{c} = null" for c in SCORE) + " where id = :k0",
+    "match_teams": "delete from match_teams where fixture_id = :k0 and side = :k1",
+}
+
+
 def undo_last(engine: Engine) -> dict | None:
-    """Take back the newest sync: delete exactly the rows it added."""
+    """Take back the newest sync: delete exactly the rows it added and empty exactly the scores it filled."""
     with engine.begin() as connection:
         last = last_sync(connection)
         if last is None:
             return None
         imported = connection.execute(text("select max(imported_at) from saves")).scalar()
         if str(imported) != last["counts"].get("newest import"):
-            raise ValueError("A save was imported after that sync: its moves may be the save's own now, so it stays.")
-        for (key,) in connection.execute(text("select row_key from live_sync_rows where sync_id = :s and table_name = 'transfers'"),
-                                         {"s": last["id"]}).all():
-            connection.execute(text("delete from transfers where person_uid = :p and date = :d and kind = :k and from_uid = :f"
-                                    " and to_uid = :t"), dict(zip("pdkft", json.loads(key))))
+            raise ValueError("A save was imported after that sync: its rows may be the save's own now, so it stays.")
+        for table, key in connection.execute(text("select table_name, row_key from live_sync_rows where sync_id = :s"),
+                                             {"s": last["id"]}).all():
+            connection.execute(text(UNDO[table]), {f"k{i}": v for i, v in enumerate(json.loads(key))})
         connection.execute(text("delete from live_sync_rows where sync_id = :s"), {"s": last["id"]})
         connection.execute(text("delete from live_syncs where id = :s"), {"s": last["id"]})
     return last

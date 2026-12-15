@@ -1,6 +1,8 @@
 """Sync from game: the watcher's newer data added to the archive on the curator's word, and taken back exactly."""
 
+import json
 import sqlite3
+from datetime import date
 from datetime import datetime
 
 import pytest
@@ -9,7 +11,7 @@ from sqlalchemy import text
 from app.extensions import db
 from app.models import world
 from app.services import live_sync
-from tests.test_world_pages import AS_OF, CHELSEA, LIVERPOOL, MYERS, app, small_world  # noqa: F401
+from tests.test_world_pages import ARSENAL, AS_OF, CHELSEA, LIVERPOOL, MYERS, app, small_world  # noqa: F401
 
 SAVE = "main"
 UNKNOWN_TEAM = 999_999
@@ -35,8 +37,32 @@ def _live(tmp_path, save=SAVE, game_date="2063-07-05"):
         (MYERS, "2063-07-04", 1, LIVERPOOL, CHELSEA, 0, 1, 1, 2, "2063-07-04"),  # another branch (an older save's line)
         (MYERS, "2063-06-01", 1, LIVERPOOL, CHELSEA, 0, 1, 1, 1, "2063-06-01"),  # before the save
     ])
+    c.executescript("""
+        create table results (home_uid integer, away_uid integer, match_date text, branch integer, stage_uid integer, match_id integer,
+          home_goals integer, away_goals integer, home_aet integer, away_aet integer, home_pens integer, away_pens integer,
+          attendance integer, away_fans integer, seen_on text, primary key (home_uid, away_uid, match_date, branch));
+        create table match_teams (home_uid integer, away_uid integer, match_date text, branch integer, side integer, stats_json text,
+          seen_on text, primary key (home_uid, away_uid, match_date, branch, side));
+    """)
+    stats = {"squad": 18, "passes": 500, "passes_completed": 450, "corners": 5, "woodwork": 1, "clear_cut_chances": 2, "fouls": 9,
+             "yellow_cards": 1, "red_cards": 0, "player_of_the_match_uid": MYERS}
+    c.executemany("insert into results values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+        (CHELSEA, LIVERPOOL, "2063-07-02", 1, 0, 0, 2, 1, None, None, None, None, 40000, 3000, "2063-07-02"),
+        (LIVERPOOL, CHELSEA, "2063-07-05", 1, 0, 0, 0, 0, None, None, None, None, 50000, 2000, "2063-07-05"),  # the newest day: waits
+        (CHELSEA, ARSENAL, "2063-07-03", 1, 0, 0, 1, 1, None, None, None, None, 1, 1, "2063-07-03"),  # no fixture in the archive
+    ])
+    c.executemany("insert into match_teams values (?,?,?,?,?,?,?)", [
+        (CHELSEA, LIVERPOOL, "2063-07-02", 1, side, json.dumps(stats), "2063-07-02") for side in (0, 1)])
     c.commit(); c.close()
     return path
+
+
+def _with_fixtures(small_world):
+    with small_world.begin() as c:
+        c.execute(world.WorldFixture.__table__.insert(), [
+            {"id": 9001, "date": date(2063, 7, 2), "home_uid": CHELSEA, "away_uid": LIVERPOOL, "competition_uid": None, "stage": 0, "as_of": AS_OF},
+            {"id": 9002, "date": date(2063, 7, 5), "home_uid": LIVERPOOL, "away_uid": CHELSEA, "competition_uid": None, "stage": 0, "as_of": AS_OF},
+        ])
 
 
 def _with_saved_move(small_world):
@@ -98,6 +124,33 @@ def test_the_settings_page_shows_the_sync_and_the_button_syncs(app, small_world,
     monkeypatch.setattr(config, "read_archive_settings", lambda *a: archive)
     client = app.test_client()
     page = client.get("/settings/").get_data(as_text=True)
-    assert "Sync from game" in page and "1 new transfer to add" in page
+    assert "Sync from game" in page and "1 new transfer, 2063-07-03 to 2063-07-03" in page
     client.post("/settings/live-sync")
     assert any(m.kind == 1 and str(m.date) == "2063-07-03" for m in _moves(small_world))
+
+
+def test_a_new_match_gets_its_score_and_team_stats_and_loses_them_on_undo(small_world, tmp_path):
+    _with_fixtures(small_world)
+    live = _live(tmp_path)
+    with small_world.connect() as c:
+        plan = live_sync.plan(c, live, SAVE + ".fm")
+    assert [s["id"] for s in plan.scores] == [9001] and plan.matches_waiting == 1  # 9002 is of the newest day
+    assert [(t["side"], t["team_uid"]) for t in plan.team_stats] == [(0, CHELSEA), (1, LIVERPOOL)]
+    live_sync.apply(small_world, live, SAVE + ".fm")
+    with small_world.connect() as c:
+        assert c.execute(text("select home_goals, away_goals, attendance from fixtures where id = 9001")).one() == (2, 1, 40000)
+        assert c.execute(text("select home_goals from fixtures where id = 9002")).scalar() is None
+        assert c.execute(text("select count(*), sum(passes) from match_teams where fixture_id = 9001")).one() == (2, 1000)
+    live_sync.undo_last(small_world)
+    with small_world.connect() as c:
+        assert c.execute(text("select home_goals, attendance from fixtures where id = 9001")).one() == (None, None)
+        assert c.execute(text("select count(*) from match_teams where fixture_id = 9001")).scalar() == 0
+
+
+def test_a_score_the_archive_has_is_never_overwritten(small_world, tmp_path):
+    _with_fixtures(small_world)
+    with small_world.begin() as c:
+        c.execute(text("update fixtures set home_goals = 3, away_goals = 3 where id = 9001"))
+    live_sync.apply(small_world, _live(tmp_path), SAVE + ".fm")
+    with small_world.connect() as c:
+        assert c.execute(text("select home_goals, away_goals from fixtures where id = 9001")).one() == (3, 3)
