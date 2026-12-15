@@ -292,6 +292,7 @@
             <li>Statuses: {{ '{:,}'.format(lc['person statuses']) }} people and {{ '{:,}'.format(lc['club statuses']) }} clubs get the game's newest standing (player, filler, staff, history ...; loaded, playing or shell club). Labels only.</li>
             <li>Contracts: {{ '{:,}'.format(lc['contracts added']) }} the game holds and the archive lacks; {{ '{:,}'.format(lc['contracts kept current']) }} still running (dates filled in). Deals that ended stop being current.</li>
             <li>Moods: {{ '{:,}'.format(lc['moods changed']) }} brought up to the game's day, {{ lc['moods added'] }} new. Players get morale, happiness and fitness; staff only happiness (the game's fitness figures for staff are placeholders).</li>
+            <li>Players: {{ '{:,}'.format(lc['players updated']) }} with a new team, reputation or ability{% if lc['teams waiting'] %} ({{ lc['teams waiting'] }} wait for a team the archive lacks){% endif %}; {{ '{:,}'.format(lc['snapshots']) }} new attribute snapshot{{ '' if lc['snapshots'] == 1 else 's' }}.{% if live.new_day %} The archive's today moves to {{ live.live_date }}.{% endif %}</li>
         </ul>
         <p class="settings-hint">A sync brings the archive to the game's day: it adds what is missing, fills empty fields, marks healed injuries and ended concerns, and updates moods and statuses. Anything awaiting review stays out. Every change is written down, so the last sync can be taken back whole.</p>
         {% endif %}

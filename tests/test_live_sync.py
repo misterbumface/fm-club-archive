@@ -147,7 +147,7 @@ def test_a_sync_is_written_down_and_taken_back_exactly(small_world, tmp_path):
     _with_saved_move(small_world)
     live = _live(tmp_path)
     before = _moves(small_world)
-    assert live_sync.apply(small_world, live, SAVE + ".fm").count == 2 + 4  # and the four clubs' first statuses
+    assert live_sync.apply(small_world, live, SAVE + ".fm").count == 2 + 4 + 1  # the clubs' first statuses, the game's day
     assert len(_moves(small_world)) == len(before) + 2
     assert live_sync.apply(small_world, live, SAVE + ".fm").count == 0  # nothing twice
     with small_world.connect() as c:
@@ -523,3 +523,74 @@ def test_moods_follow_the_game_but_staff_get_only_happiness(small_world, tmp_pat
     assert after[COACH] == (None, 70, None, None, None)
     live_sync.undo_last(small_world)
     assert moods() == before
+
+
+def _values_row(**changes):
+    """An export row for Myers (fm_save.display_value: 1-100 shown 1-20; 60 -> 12)."""
+    row = {c: "60" for c in live_sync.SNAPSHOT_ATTRIBUTES.values()}
+    row.update({c: "12" for c in live_sync.PERSON_TRAITS.values()}, **{c: "50" for c in live_sync.HIDDEN_ATTRIBUTES.values()})
+    row.update({c: "1" for c in live_sync.EXPORT_POSITIONS}, pos_st="20", left_foot="50", right_foot="100", traits=str(1 << 34),
+               height_cm="180", weight_kg="75", team_uid=str(CHELSEA), playing_team_uid=str(CHELSEA), home_reputation="5000",
+               current_reputation="6000", world_reputation="4000", current_ability="140")
+    row.update(changes)
+    return row
+
+
+def test_player_values_update_people_add_a_snapshot_dated_the_games_day_and_go_back_whole(small_world, tmp_path):
+    with small_world.begin() as c:
+        c.execute(text("update people set status = 'player', team_uid = :t, current_ability = 120 where fm_uid = :m"), {"t": LIVERPOOL, "m": MYERS})
+        before_today = c.execute(text("select max(game_date) from saves")).scalar()
+    live = _live(tmp_path)
+    row = _values_row()
+    c = sqlite3.connect(live)
+    c.execute("create table meta (key text primary key, value text)")
+    c.execute("create table player_values (person_uid integer, game_date text, branch integer, team_uid integer, values_tsv text,"
+              " primary key (person_uid, game_date, branch))")
+    c.execute("insert into meta values ('player_values_columns', ?)", ("\t".join(row),))
+    c.execute("insert into player_values values (?, '2063-07-03', 1, ?, ?)", (MYERS, CHELSEA, "\t".join(row.values())))
+    later = _values_row(current_ability="190")
+    c.execute("insert into player_values values (?, '2063-07-09', 1, ?, ?)", (MYERS, CHELSEA, "\t".join(later.values())))  # after the day
+    c.commit(); c.close()
+
+    def state():
+        with small_world.connect() as c:
+            return (c.execute(text("select team_uid, reputation_current, current_ability from people where fm_uid = :m"), {"m": MYERS}).one(),
+                    c.execute(text("select count(*) from player_snapshots")).scalar(), c.execute(text("select count(*) from saves")).scalar())
+    before = state()
+    plan = live_sync.apply(small_world, live, SAVE + ".fm")
+    assert plan.new_day and len(plan.player_updates) == 1 and len(plan.snapshots) == 1
+    with small_world.connect() as c:
+        assert tuple(c.execute(text("select team_uid, reputation_current, current_ability from people where fm_uid = :m"), {"m": MYERS}).one()) == (
+            CHELSEA, 6000, 140)
+        assert str(c.execute(text("select max(game_date) from saves")).scalar())[:10] == "2063-07-05"  # the archive's today follows the game
+        snap = c.execute(text("select ps.attributes, ps.positions, ps.left_foot, ps.right_foot, ps.traits, ps.preferred_moves, s.file_name"
+                              " from player_snapshots ps join saves s on s.id = ps.save_id where ps.person_uid = :m"), {"m": MYERS}).one()
+    assert json.loads(snap.attributes)["Pace"] == 12 and json.loads(snap.positions)["ST (C)"] == 20 and (snap.left_foot, snap.right_foot) == (10, 20)
+    assert json.loads(snap.traits)["Ambition"] == 12 and json.loads(snap.traits)["Consistency"] == 10
+    assert json.loads(snap.preferred_moves) == ["Avoids Using Weaker Foot"] and snap.file_name == "Sync from game 2063-07-05"
+    with small_world.connect() as c:  # the next plan finds nothing new: the snapshot is the newest
+        again = live_sync.plan(c, live, SAVE + ".fm")
+    assert not again.snapshots and not again.player_updates and not again.new_day and again.since == str(before_today)[:10]
+    live_sync.undo_last(small_world)
+    assert state() == before
+
+
+def test_a_released_player_has_no_team_and_a_loan_shows_the_loan_club(small_world, tmp_path):
+    with small_world.begin() as c:
+        c.execute(text("update people set status = 'player', team_uid = :t where fm_uid = :m"), {"t": CHELSEA, "m": MYERS})
+    live = _live(tmp_path)
+    c = sqlite3.connect(live)
+    c.execute("create table meta (key text primary key, value text)")
+    c.execute("create table player_values (person_uid integer, game_date text, branch integer, team_uid integer, values_tsv text,"
+              " primary key (person_uid, game_date, branch))")
+    loan = _values_row(playing_team_uid=str(LIVERPOOL))
+    c.execute("insert into meta values ('player_values_columns', ?)", ("\t".join(loan),))
+    c.execute("insert into player_values values (?, '2063-07-03', 1, ?, ?)", (MYERS, CHELSEA, "\t".join(loan.values())))
+    c.commit(); c.close()
+    with small_world.connect() as c:
+        assert live_sync.plan(c, live, SAVE + ".fm").player_updates[0]["team_uid"] == LIVERPOOL
+    c = sqlite3.connect(live)
+    c.execute("update player_values set values_tsv = ?", ("\t".join(_values_row(team_uid="0", playing_team_uid="0").values()),))
+    c.commit(); c.close()
+    with small_world.connect() as c:
+        assert live_sync.plan(c, live, SAVE + ".fm").player_updates[0]["team_uid"] is None

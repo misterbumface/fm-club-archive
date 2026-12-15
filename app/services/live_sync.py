@@ -71,6 +71,17 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    written. Fatigue: the save reader drops a player's fitness above 500 as another layout, but the running game holds
    readings up to 680 that move day by day like the rest (Mohammed Sami, Ibrahim Kemal Aydas, Wolfgang Lanthaler on
    22 Nov 2064), so up to 1,000 is taken.
+11. player values (round 18's step 12). The watcher's export holds every playing player (79,847 on the save's day, all
+   in the archive). people: the team (the contract's club; the loan club during a loan, as the importer keeps it; none
+   once released: the export's team 0), the three reputations and current ability (the export has no potential).
+   player_snapshots: a new one, dated the game's day, for each player whose attributes, positions, feet, hidden traits,
+   preferred moves, height or weight changed since his newest snapshot (the importer reads about 47,000 players a save;
+   32,697 had none of 2064). Values are converted as the importer does (fm_save.display_value: 1-100 to 1-20; the export
+   on the save's day agrees with the save's snapshots for 98.4% of players whole, every miss a reading from before that
+   day). The game's caps and Controversy are not in the export: they are carried from the newest snapshot.
+   A snapshot belongs to a save: each sync day has its own saves row ("Sync from game 2064-11-25"), so the archive's
+   today (max saves.game_date) follows the game. The sync's own starting point, the imports' check before taking back,
+   stay on the imported saves (IMPORTS).
 """
 
 from __future__ import annotations
@@ -137,6 +148,10 @@ class Plan:
     contracts: list[dict] = field(default_factory=list)  # contracts rows to add
     contract_refreshes: list[dict] = field(default_factory=list)  # {key, as_of, dates, old values}
     moods: list[dict] = field(default_factory=list)  # {"action": add|change, row, old}
+    new_day: bool = False  # the game's day has no saves row yet: the sync adds one, and the archive's today moves to it
+    player_updates: list[dict] = field(default_factory=list)  # {"person_uid", the new PLAYER_FIELDS, "old": [...]}
+    teams_waiting: int = 0  # a player's team the archive does not know
+    snapshots: list[dict] = field(default_factory=list)  # player_snapshots rows (no save_id) with "old": the row replaced or None
     problem: str | None = None  # why nothing can be synced
     reading: bool = False  # still being worked out (cached_plan): the settings page shows it when ready
 
@@ -146,7 +161,7 @@ class Plan:
                 + len(self.clubs) + len(self.teams) + len(self.fills) + len(self.feelings) + len(self.concerns)
                 + len(self.finances) + len(self.incomes) + len(self.goals) + len(self.match_players)
                 + len(self.person_statuses) + len(self.club_statuses) + len(self.contracts) + len(self.contract_refreshes)
-                + len(self.moods))
+                + len(self.moods) + int(self.new_day) + len(self.player_updates) + len(self.snapshots))
 
     def counts(self) -> dict:
         return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
@@ -159,7 +174,9 @@ class Plan:
                 "goal lists waiting": self.goals_waiting, "match players": len(self.match_players),
                 "person statuses": len(self.person_statuses), "club statuses": len(self.club_statuses),
                 "contracts added": len(self.contracts), "contracts kept current": len(self.contract_refreshes),
-                "moods added": sum(m["action"] == "add" for m in self.moods), "moods changed": sum(m["action"] == "change" for m in self.moods)}
+                "moods added": sum(m["action"] == "add" for m in self.moods), "moods changed": sum(m["action"] == "change" for m in self.moods),
+                "players updated": len(self.player_updates), "teams waiting": self.teams_waiting, "snapshots": len(self.snapshots),
+                "new day": int(self.new_day)}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -192,7 +209,7 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
     if live_file is None:
         result.problem = "No live data: the archive settings name no match-lab folder, or it has no living/living.sqlite3."
         return result
-    result.since = connection.execute(text("select max(game_date) from saves")).scalar()
+    result.since = connection.execute(text(f"select max(game_date) from saves where {IMPORTS}")).scalar()
     if result.since is None:
         result.problem = "Import a save first: a sync adds what happened after it."
         return result
@@ -219,6 +236,7 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
         _plan_statuses(connection, live, newest["branch"], result)
         _plan_contracts(connection, live, newest["branch"], result)
         _plan_moods(connection, live, newest["branch"], result)
+        _plan_player_values(connection, live, newest["branch"], result)
     return result
 
 
@@ -237,8 +255,11 @@ def _plan_state(connection: Connection, live_file: Path | None, save_file: str |
         newest = None
     synced = connection.execute(text("select max(id) from live_syncs")).scalar() if connection.execute(
         text("select 1 from sqlite_master where name = 'live_syncs'")).first() else None
-    return (str(live_file), newest, save_file, synced, str(connection.execute(text("select max(imported_at) from saves")).scalar()))
+    return (str(live_file), newest, save_file, synced, str(connection.execute(text(f"select max(imported_at) from saves where {IMPORTS}")).scalar()))
 
+
+SYNC_SAVE = "Sync from game "  # + the game's day: the saves row of a sync day (11. in the module text)
+IMPORTS = f"file_name not like '{SYNC_SAVE}%'"
 
 _LOCK = threading.Lock()
 _WORK: dict = {}  # state: the thread working it out
@@ -654,6 +675,103 @@ def _plan_moods(connection: Connection, live: sqlite3.Connection, branch: int, r
                                  "old": [*(getattr(old, f) for f in MOOD_FIELDS), _day(old.as_of)]})
 
 
+PLAYER_FIELDS = ("team_uid", "reputation_home", "reputation_current", "reputation_world", "current_ability")
+SNAPSHOT_ATTRIBUTES = {
+    "Crossing": "crossing", "Dribbling": "dribbling", "Finishing": "finishing", "Heading": "heading", "Long Shots": "long_shots",
+    "Marking": "marking", "Off The Ball": "off_the_ball", "Passing": "passing", "Penalty Taking": "penalty_taking", "Tackling": "tackling",
+    "Vision": "vision", "Anticipation": "anticipation", "Decisions": "decisions", "Positioning": "positioning", "First Touch": "first_touch",
+    "Technique": "technique", "Flair": "flair", "Corners": "corners", "Teamwork": "teamwork", "Work Rate": "work_rate",
+    "Long Throws": "long_throws", "Acceleration": "acceleration", "Free Kick Taking": "free_kicks", "Strength": "strength",
+    "Stamina": "stamina", "Pace": "pace", "Jumping Reach": "jumping_reach", "Leadership": "leadership", "Balance": "balance",
+    "Bravery": "bravery", "Aggression": "aggression", "Agility": "agility", "Natural Fitness": "natural_fitness",
+    "Determination": "determination", "Composure": "composure", "Concentration": "concentration"}
+PERSON_TRAITS = {"Adaptability": "adaptability", "Ambition": "ambition", "Loyalty": "loyalty", "Pressure": "pressure",
+                 "Professionalism": "professionalism", "Sportsmanship": "sportsmanship", "Temperament": "temperament"}  # 1-20 as stored
+HIDDEN_ATTRIBUTES = {"Dirtiness": "dirtiness", "Consistency": "consistency", "Important Matches": "important_matches",
+                     "Injury Proneness": "injury_proneness", "Versatility": "versatility"}  # 1-100, shown 1-20
+EXPORT_POSITIONS = ("pos_gk", "pos_sw", "pos_dl", "pos_dc", "pos_dr", "pos_dm", "pos_ml", "pos_mc", "pos_mr", "pos_aml", "pos_amc",
+                    "pos_amr", "pos_st", "pos_wbl", "pos_wbr")  # fm_save.POSITION_CODES' order, 1-20
+SNAPSHOT_COMPARED = ("height_cm", "weight_kg", "attributes", "positions", "left_foot", "right_foot", "traits", "preferred_moves")
+SNAPSHOT_COLUMNS = SNAPSHOT_COMPARED + ("caps", "international_goals", "u21_caps", "u21_goals")
+
+
+def _snapshot(v: dict) -> dict:
+    """A player_snapshots row (its compared part) from one export row, converted as the importer converts a save's."""
+    show = fm_save.display_value
+    bits = int(v["traits"] or 0)
+    moves = None if bin(bits).count("1") > fm_save.MAX_PREFERRED_MOVES else \
+        [name for number, name in enumerate(fm_save.PREFERRED_MOVES) if name and bits >> number & 1]
+    return {"height_cm": int(v["height_cm"]), "weight_kg": int(v["weight_kg"]),
+            "attributes": {name: show(int(v[c])) for name, c in SNAPSHOT_ATTRIBUTES.items()},
+            "positions": dict(zip(fm_save.POSITION_CODES, (int(v[c]) for c in EXPORT_POSITIONS))),
+            "left_foot": show(int(v["left_foot"])), "right_foot": show(int(v["right_foot"])),
+            "traits": {**{name: int(v[c]) for name, c in PERSON_TRAITS.items()}, **{name: show(int(v[c])) for name, c in HIDDEN_ATTRIBUTES.items()}},
+            "preferred_moves": moves}
+
+
+def _plan_player_values(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    newest_day = connection.execute(text("select max(game_date) from saves")).scalar()
+    day_save = connection.execute(text("select id from saves where file_name = :f"), {"f": SYNC_SAVE + result.live_date}).scalar()
+    result.new_day = day_save is None and (newest_day is None or _day(newest_day) < result.live_date)
+    if not live.execute("select 1 from sqlite_master where name = 'meta'").fetchone():
+        return
+    names = live.execute("select value from meta where key = 'player_values_columns'").fetchone()
+    if names is None:
+        return
+    columns = names[0].split("\t")
+    rows = {uid: dict(zip(columns, tsv.split("\t"))) for uid, tsv in live.execute(
+        "select person_uid, values_tsv from player_values m where branch = ? and game_date = (select max(game_date) from player_values"
+        " where person_uid = m.person_uid and branch = ? and game_date <= ?)", (branch, branch, result.live_date))}
+    people = {r.fm_uid: r for r in connection.execute(text(
+        f"select fm_uid, {', '.join(PLAYER_FIELDS)} from people where status in ('player', 'player_staff')"))}
+    club_of = dict(connection.execute(text("select fm_uid, club_uid from teams")).all())
+    newest = {}
+    for r in connection.execute(text(
+            f"select person_uid, save_id, {', '.join(SNAPSHOT_COLUMNS)} from (select ps.*, row_number() over (partition by ps.person_uid"
+            " order by s.game_date desc) n from player_snapshots ps join saves s on s.id = ps.save_id) where n = 1")).mappings():
+        newest[r["person_uid"]] = r
+    for uid, v in rows.items():
+        person = people.get(uid)
+        if person is None:
+            continue
+        team, playing = int(v["team_uid"] or 0), int(v.get("playing_team_uid") or v["team_uid"] or 0)
+        new_team = None if team == 0 else playing if club_of.get(playing) != club_of.get(team) and playing in club_of else team
+        if new_team is not None and new_team not in club_of:
+            result.teams_waiting += 1
+            new_team = person.team_uid
+        new = {"team_uid": new_team, "reputation_home": int(v["home_reputation"]), "reputation_current": int(v["current_reputation"]),
+               "reputation_world": int(v["world_reputation"]), "current_ability": int(v["current_ability"])}
+        for k in PLAYER_FIELDS[1:4]:
+            if not 0 <= new[k] <= 10_000:
+                new[k] = getattr(person, k)
+        if not 1 <= new["current_ability"] <= 200:
+            new["current_ability"] = person.current_ability
+        if any(new[k] != getattr(person, k) for k in PLAYER_FIELDS):
+            result.player_updates.append({"person_uid": uid, **new, "old": [getattr(person, k) for k in PLAYER_FIELDS]})
+        try:
+            snap = _snapshot(v)
+        except (KeyError, ValueError):
+            continue
+        last = newest.get(uid)
+        if last is not None:
+            seen = {k: json.loads(last[k]) if isinstance(last[k], str) and k in ("attributes", "positions", "traits", "preferred_moves") else last[k]
+                    for k in SNAPSHOT_COLUMNS}
+            mine = {k: snap[k] for k in SNAPSHOT_COMPARED}
+            theirs = {k: seen[k] for k in SNAPSHOT_COMPARED}
+            theirs["traits"] = {k: x for k, x in (theirs["traits"] or {}).items() if k != "Controversy"}
+            if mine == theirs:
+                continue
+            if "Controversy" in (seen["traits"] or {}):
+                snap["traits"]["Controversy"] = seen["traits"]["Controversy"]
+            snap.update({k: seen[k] for k in ("caps", "international_goals", "u21_caps", "u21_goals")})
+        else:
+            snap.update(caps=None, international_goals=None, u21_caps=None, u21_goals=None)
+        replaced = None
+        if day_save is not None and last is not None and last["save_id"] == day_save:
+            replaced = [last[k] for k in SNAPSHOT_COLUMNS]
+        result.snapshots.append({"person_uid": uid, **snap, "old": replaced})
+
+
 def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan:
     """Add what plan() finds, in one transaction, and write down each added row and each filled fixture."""
     with engine.begin() as connection:
@@ -773,7 +891,24 @@ def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan
             connection.execute(text(f"update injuries set {sets}, current = 0, as_of = :as_of where person_uid = :person_uid and seq = :seq"),
                                r | {"as_of": result.live_date})
             log.append(("injuries recovered", [r["person_uid"], r["seq"], *[str(v) if hasattr(v, "isoformat") else v for v in old]]))
-        counts = result.counts() | {"newest import": str(connection.execute(text("select max(imported_at) from saves")).scalar())}
+        if result.new_day:
+            day_save = connection.execute(text("insert into saves (file_name, game_date, imported_at, counts) values (:f, :d, :at, null)"), {
+                "f": SYNC_SAVE + result.live_date, "d": result.live_date, "at": datetime.now().isoformat(sep=" ")}).lastrowid
+            log.append(("saves add", [day_save]))
+        else:
+            day_save = connection.execute(text("select id from saves where file_name = :f"), {"f": SYNC_SAVE + result.live_date}).scalar()
+        if result.player_updates:
+            connection.execute(text(f"update people set {', '.join(f'{k} = :{k}' for k in PLAYER_FIELDS)} where fm_uid = :person_uid"),
+                               [{k: u[k] for k in ("person_uid", *PLAYER_FIELDS)} for u in result.player_updates])
+            log += [("people values", [u["person_uid"], *u["old"]]) for u in result.player_updates]
+        if result.snapshots and day_save is not None:
+            rows = [{"person_uid": s["person_uid"], "save_id": day_save,
+                     **{k: json.dumps(s[k]) if k in ("attributes", "positions", "traits", "preferred_moves") and s[k] is not None else s[k]
+                        for k in SNAPSHOT_COLUMNS}} for s in result.snapshots]
+            names = ("person_uid", "save_id") + SNAPSHOT_COLUMNS
+            connection.execute(text(f"insert or replace into player_snapshots ({', '.join(names)}) values ({', '.join(':' + k for k in names)})"), rows)
+            log += [("player_snapshots", [s["person_uid"], day_save, *(s["old"] or [])]) for s in result.snapshots]
+        counts = result.counts() | {"newest import": str(connection.execute(text(f"select max(imported_at) from saves where {IMPORTS}")).scalar())}
         sync_id = connection.execute(text("insert into live_syncs (synced_at, live_date, counts) values (:at, :d, :c)"), {
             "at": datetime.now().isoformat(timespec="seconds"), "d": result.live_date, "c": json.dumps(counts)}).lastrowid
         connection.execute(text("insert into live_sync_rows (sync_id, table_name, row_key) values (:s, :t, :k)"),
@@ -806,6 +941,9 @@ UNDO = {
                               + " where person_uid = :k0 and seq = :k1",
     "person_concerns remove": f"insert into person_concerns ({', '.join(CONCERN_ROW)}) values ({', '.join(f':k{i}' for i in range(len(CONCERN_ROW)))})",
 }
+UNDO["saves add"] = "delete from saves where id = :k0"
+UNDO["people values"] = ("update people set team_uid = :k1, reputation_home = :k2, reputation_current = :k3, reputation_world = :k4,"
+                         " current_ability = :k5 where fm_uid = :k0")
 UNDO["person_moods add"] = "delete from person_moods where person_uid = :k0"
 UNDO["person_moods change"] = ("update person_moods set morale = :k1, happiness = :k2, sharpness = :k3, fatigue = :k4, condition = :k5,"
                                " as_of = :k6 where person_uid = :k0")
@@ -832,12 +970,20 @@ def undo_last(engine: Engine) -> dict | None:
         last = last_sync(connection)
         if last is None:
             return None
-        imported = connection.execute(text("select max(imported_at) from saves")).scalar()
+        imported = connection.execute(text(f"select max(imported_at) from saves where {IMPORTS}")).scalar()
         if str(imported) != last["counts"].get("newest import"):
             raise ValueError("A save was imported after that sync: its rows may be the save's own now, so it stays.")
         for table, key in connection.execute(text("select table_name, row_key from live_sync_rows where sync_id = :s order by rowid desc"),
                                              {"s": last["id"]}).all():
-            connection.execute(text(UNDO[table]), {f"k{i}": v for i, v in enumerate(json.loads(key))})
+            values = json.loads(key)
+            if table == "player_snapshots":  # a new snapshot goes; one it replaced (a second sync of the same day) comes back
+                connection.execute(text("delete from player_snapshots where person_uid = :p and save_id = :s"), {"p": values[0], "s": values[1]})
+                if len(values) > 2:
+                    names = ("person_uid", "save_id") + SNAPSHOT_COLUMNS
+                    connection.execute(text(f"insert into player_snapshots ({', '.join(names)}) values ({', '.join(':' + k for k in names)})"),
+                                       dict(zip(names, values)))
+                continue
+            connection.execute(text(UNDO[table]), {f"k{i}": v for i, v in enumerate(values)})
         connection.execute(text("delete from live_sync_rows where sync_id = :s"), {"s": last["id"]})
         connection.execute(text("delete from live_syncs where id = :s"), {"s": last["id"]})
     return last
