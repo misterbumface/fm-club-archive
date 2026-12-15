@@ -56,7 +56,14 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    in the game, as the watcher reads it each game day (person_status_live.py; named on 15 Dec 2026 from people the
    owner looked up: Jon Nolan, Soon-Min Park, Therry Rouyard, Curtis Bonser, Joe Best). clubs.status is what the game
    keeps for the club: "loaded" with money on the newest finance day, "playing" with a fixture in the year to the
-   game's day, else "shell". Both are labels only: nothing else changes with them.
+   game's day, else "shell" (no fixtures, no money kept: unloaded leagues; their squads still have contracts). Both
+   are labels only: nothing else changes with them.
+9. contracts (round 18's step 10). On the save's day the game had 99,681 contracts and the archive 57,227, all of them
+   in the game: the importer missed 41,913 linked deals (Georgina's "extras"; 36,731 of the 37,443 players among them
+   have that very team as people.team_uid). The archive's current contracts are those of the newest as_of. Each sync
+   makes current every deal the game holds on its day that the person points to (linked), and national-team deals:
+   a deal the archive has gets as_of and the dates it lacked; another is added. A deal that has ended is left as it is,
+   so it is no longer current. Deals the game still lists unlinked (expired, 756 on the save's day) are left out.
 """
 
 from __future__ import annotations
@@ -119,6 +126,8 @@ class Plan:
     match_players: list[dict] = field(default_factory=list)  # match_players rows to add
     person_statuses: list[tuple] = field(default_factory=list)  # (uid, old, new)
     club_statuses: list[tuple] = field(default_factory=list)  # (uid, old, new)
+    contracts: list[dict] = field(default_factory=list)  # contracts rows to add
+    contract_refreshes: list[dict] = field(default_factory=list)  # {key, as_of, dates, old values}
     problem: str | None = None  # why nothing can be synced
 
     @property
@@ -126,7 +135,7 @@ class Plan:
         return (len(self.transfers) + len(self.scores) + len(self.team_stats) + len(self.injuries) + len(self.recovered)
                 + len(self.clubs) + len(self.teams) + len(self.fills) + len(self.feelings) + len(self.concerns)
                 + len(self.finances) + len(self.incomes) + len(self.goals) + len(self.match_players)
-                + len(self.person_statuses) + len(self.club_statuses))
+                + len(self.person_statuses) + len(self.club_statuses) + len(self.contracts) + len(self.contract_refreshes))
 
     def counts(self) -> dict:
         return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
@@ -137,7 +146,8 @@ class Plan:
                 **{f"concerns {a}": sum(c["action"] == a for c in self.concerns) for a in ("add", "change", "remove")},
                 "finance days": len(self.finances), "income lines": len(self.incomes), "goals": len(self.goals),
                 "goal lists waiting": self.goals_waiting, "match players": len(self.match_players),
-                "person statuses": len(self.person_statuses), "club statuses": len(self.club_statuses)}
+                "person statuses": len(self.person_statuses), "club statuses": len(self.club_statuses),
+                "contracts added": len(self.contracts), "contracts kept current": len(self.contract_refreshes)}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -195,6 +205,7 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
         _plan_finances(connection, live, newest["branch"], result)
         _plan_match_details(connection, live, newest["branch"], result)
         _plan_statuses(connection, live, newest["branch"], result)
+        _plan_contracts(connection, live, newest["branch"], result)
     return result
 
 
@@ -538,6 +549,31 @@ def _plan_statuses(connection: Connection, live: sqlite3.Connection, branch: int
             result.club_statuses.append((uid, old, new))
 
 
+CONTRACT_DATES = ("signed", "joined", "expires")
+
+
+def _plan_contracts(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    nations = {r[0] for r in connection.execute(text("select fm_uid from nations"))}
+    game = [r for r in live.execute("select * from contracts where branch = ? and last_seen = ?", (branch, result.live_date))
+            if r["linked"] or r["team_uid"] in nations]
+    have = {(r.person_uid, r.team_uid, r.wage): r for r in connection.execute(
+        text("select person_uid, team_uid, wage, signed, joined, expires, as_of from contracts"))}
+    people = _known(connection, "people", {r["person_uid"] for r in game})
+    for r in game:
+        key = (r["person_uid"], r["team_uid"], r["wage"])
+        old = have.get(key)
+        if old is None:
+            if r["person_uid"] in people:
+                result.contracts.append({"person_uid": key[0], "team_uid": key[1], "wage": key[2], "job": r["job"],
+                                         **{d: r[d] for d in CONTRACT_DATES}, "happiness": None,
+                                         "first_seen": r["first_seen"], "as_of": result.live_date})
+            continue
+        dates = {d: (_day(getattr(old, d)) or r[d]) for d in CONTRACT_DATES}
+        if _day(old.as_of) < result.live_date or any(_day(getattr(old, d)) is None and r[d] for d in CONTRACT_DATES):
+            result.contract_refreshes.append({"person_uid": key[0], "team_uid": key[1], "wage": key[2], "as_of": result.live_date,
+                                              **dates, "old": [_day(old.as_of), *(_day(getattr(old, d)) for d in CONTRACT_DATES)]})
+
+
 def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan:
     """Add what plan() finds, in one transaction, and write down each added row and each filled fixture."""
     with engine.begin() as connection:
@@ -612,6 +648,15 @@ def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan
                 connection.execute(text(f"update {table} set status = :new where fm_uid = :uid"),
                                    [{"uid": u, "new": new} for u, _, new in changes])
                 log += [(f"{table} status", [u, old]) for u, old, _ in changes]
+        if result.contracts:
+            columns = list(result.contracts[0])
+            connection.execute(text(f"insert into contracts ({', '.join(columns)}) values ({', '.join(':' + c for c in columns)})"),
+                               result.contracts)
+            log += [("contracts add", [r["person_uid"], r["team_uid"], r["wage"]]) for r in result.contracts]
+        if result.contract_refreshes:
+            connection.execute(text("update contracts set as_of = :as_of, signed = :signed, joined = :joined, expires = :expires"
+                                    " where person_uid = :person_uid and team_uid = :team_uid and wage = :wage"), result.contract_refreshes)
+            log += [("contracts refresh", [r["person_uid"], r["team_uid"], r["wage"], *r["old"]]) for r in result.contract_refreshes]
         if result.transfers:
             marks = ", ".join(f":{c}" for c in TRANSFER_COLUMNS)
             connection.execute(text(f"insert into transfers ({', '.join(TRANSFER_COLUMNS)}) values ({marks})"), result.transfers)
@@ -670,6 +715,9 @@ UNDO = {
                               + " where person_uid = :k0 and seq = :k1",
     "person_concerns remove": f"insert into person_concerns ({', '.join(CONCERN_ROW)}) values ({', '.join(f':k{i}' for i in range(len(CONCERN_ROW)))})",
 }
+UNDO["contracts add"] = "delete from contracts where person_uid = :k0 and team_uid = :k1 and wage = :k2"
+UNDO["contracts refresh"] = ("update contracts set as_of = :k3, signed = :k4, joined = :k5, expires = :k6"
+                             " where person_uid = :k0 and team_uid = :k1 and wage = :k2")
 UNDO["people status"] = "update people set status = :k1 where fm_uid = :k0"
 UNDO["clubs status"] = "update clubs set status = :k1 where fm_uid = :k0"
 UNDO["goals"] = "delete from goals where fixture_id = :k0 and seq = :k1"

@@ -60,7 +60,8 @@ class WorldClub(db.Model):
     league_nation_uid: Mapped[int | None] = mapped_column(Integer)  # the country whose leagues it plays in (Cardiff: England)
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
     # How much of it the game runs (live_sync.CLUB_STATUSES): "loaded" (money, squad, contracts: about 1,400),
-    # "playing" (fixtures in the last year, no money kept) or "shell" (a name: unloaded leagues, defunct, All Stars).
+    # "playing" (fixtures in the last year, no money kept) or "shell" (no fixtures, no money: unloaded leagues, defunct,
+    # All Stars; an unloaded league's clubs still have squads under contract).
     status: Mapped[str | None] = mapped_column(String(10), index=True)
 
 

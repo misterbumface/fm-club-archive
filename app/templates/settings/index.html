@@ -288,6 +288,7 @@
             <li>Finances: {{ '{:,}'.format(lc['finance days']) }} club day{{ '' if lc['finance days'] == 1 else 's' }} (bank, budgets, income; debts stay as the save had them); {{ lc['income lines'] }} income line change{{ '' if lc['income lines'] == 1 else 's' }} from new deals.</li>
             <li>Goals: {{ lc['goals'] }} in new matches{% if lc['goal lists waiting'] %}; {{ lc['goal lists waiting'] }} match{{ '' if lc['goal lists waiting'] == 1 else 'es' }} wait (the goal list does not give the score){% endif %}. Line-ups: {{ '{:,}'.format(lc['match players']) }} player line{{ '' if lc['match players'] == 1 else 's' }} in new matches.</li>
             <li>Statuses: {{ '{:,}'.format(lc['person statuses']) }} people and {{ '{:,}'.format(lc['club statuses']) }} clubs get the game's newest standing (player, filler, staff, history ...; loaded, playing or shell club). Labels only.</li>
+            <li>Contracts: {{ '{:,}'.format(lc['contracts added']) }} the game holds and the archive lacks; {{ '{:,}'.format(lc['contracts kept current']) }} still running (dates filled in). Deals that ended stop being current.</li>
         </ul>
         <p class="settings-hint">A sync only adds rows and fills empty scores; it never overwrites or removes anything. The last sync can be taken back.</p>
         {% endif %}

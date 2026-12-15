@@ -434,3 +434,34 @@ def test_statuses_follow_the_game_and_are_taken_back(small_world, tmp_path):
     with small_world.connect() as c:
         assert c.execute(text("select count(*) from people where status is not null")).scalar() == 0
         assert c.execute(text("select count(*) from clubs where status is not null")).scalar() == 0
+
+
+def test_contracts_the_game_holds_become_current_and_are_taken_back(small_world, tmp_path):
+    """Myers' saved deal stays current and gets the expiry the save lacked; a deal the importer missed is added; an
+    expired deal the game still lists unlinked is left out; Liverpool's old deal of Myers is no longer current."""
+    with small_world.begin() as c:
+        c.execute(text("insert into contracts values (:p, :t, 1000, 'Player', '2062-07-01', '2062-07-01', null, 50, :d, :d),"
+                       " (:p, :l, 500, 'Player', '2058-07-01', '2058-07-01', '2062-06-30', 40, :d, :d)"),
+                  {"p": MYERS, "t": CHELSEA, "l": LIVERPOOL, "d": AS_OF.isoformat()})
+        c.execute(world.WorldPerson.__table__.insert(), [{"fm_uid": NEWCOMER, "name": "New Comer", "as_of": AS_OF}])
+    live = _live(tmp_path)
+    c = sqlite3.connect(live)
+    c.executemany("insert into contracts values (?, ?, 'Player', ?, 1, ?, ?, ?, ?, '2063-07-01', '2063-07-05')", [
+        (MYERS, CHELSEA, 1000, "2062-07-01", "2062-07-01", "2066-06-30", 1),
+        (NEWCOMER, ARSENAL, 300, "2063-01-01", "2063-01-01", "2065-06-30", 1),
+        (2009999999, ARSENAL, 100, "2063-01-01", "2063-01-01", "2065-06-30", 1),  # not in the archive's people
+        (NEWCOMER, LIVERPOOL, 50, "2060-01-01", "2060-01-01", "2061-06-30", 0)])  # expired, unlinked
+    c.commit(); c.close()
+
+    def deals():
+        with small_world.connect() as c:
+            return [tuple(r) for r in c.execute(text("select person_uid, team_uid, wage, expires, as_of from contracts order by 1, 2"))]
+    before = deals()
+    plan = live_sync.apply(small_world, live, SAVE + ".fm")
+    assert (len(plan.contracts), len(plan.contract_refreshes)) == (1, 1)
+    with small_world.connect() as c:
+        current = c.execute(text("select person_uid, team_uid, expires from contracts where as_of = (select max(as_of) from contracts)"
+                                 " order by 1")).all()
+    assert [tuple(r) for r in current] == [(MYERS, CHELSEA, "2066-06-30"), (NEWCOMER, ARSENAL, "2065-06-30")]
+    live_sync.undo_last(small_world)
+    assert deals() == before
