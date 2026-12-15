@@ -95,11 +95,11 @@ def _person(w, uid: int, team: int, day: str, sheets: list[dict[int, str]], mana
     if not row or not row[0]["team_uid"]:  # gone from the game, or without a club: not a selection story
         return None
     p, latest = row[0], q.latest_attributes(w.c, uid)
-    caps = w.rows("select coalesce(sum(starts + substitute_appearances), 0) games, coalesce(sum(goals), 0) goals from player_seasons "
-                  "where person_uid = :u and kind = 4", u=uid)[0]  # the save counts a cap at the club he was at
+    caps = q.caps_of(w.c, [uid]).get(uid) or {}  # the game's own counters; the season lines repeat under every club (15 Dec 2026)
     position = _position(w, uid, latest)
     found = {"uid": uid, "name": p["name"], "club": w.name(p["team_uid"]), "club_uid": p["team_uid"], "ability": p["current_ability"] or 0,
-             "position": position, "line": _line(position), "caps": caps["games"], "goals": caps["goals"],
+             "position": position, "line": _line(position), "caps": caps.get("caps") or 0, "goals": caps.get("international_goals") or 0,
+             "caps_approximate": bool(caps.get("approximate")),
              "starts": sum(uid in sheet for sheet in sheets), "character": q.character_words((latest or {}).get("traits"))[:3], "manager": manager}
     if p["birth_date"]:
         found["age"] = int((date.fromisoformat(day[:10]) - date.fromisoformat(str(p["birth_date"])[:10])).days / 365.25)
@@ -118,10 +118,15 @@ def _known(player: dict, sheets: list) -> bool:
     return player["caps"] >= KNOWN_CAPS or _regular(player, sheets)
 
 
+def _about(player: dict) -> str:
+    return "about " if player.get("caps_approximate") else ""
+
+
 def _caps_words(player: dict) -> str:
     if not player["caps"]:
         return "uncapped"
-    return f"{player['caps']} cap{'s' if player['caps'] != 1 else ''}, {player['goals']} international goal{'s' if player['goals'] != 1 else ''}"
+    return (f"{_about(player)}{player['caps']} cap{'s' if player['caps'] != 1 else ''}, "
+            f"{_about(player)}{player['goals']} international goal{'s' if player['goals'] != 1 else ''}")
 
 
 def _words(player: dict, sheets: list) -> dict:
@@ -274,6 +279,6 @@ def squads(w) -> list:
             facts = {"country": name, "manager": _manager(w, team), **next_words, "left_out": why[star["uid"]],
                      "likely_replacements": _replacements(star, incoming, sheets) or None, "the_shape": shape}
             size = weight * 10 * DROPPED_SIZE * fame * matters * boost * (1 + min(star["caps"], 100) / 200)
-            dropped.append(Lead("squad_dropped", f"{star['name']}, {star['caps']} caps, left out of the {name} squad", w.until, size,
+            dropped.append(Lead("squad_dropped", f"{star['name']}, {_about(star)}{star['caps']} caps, left out of the {name} squad", w.until, size,
                                 {k: v for k, v in facts.items() if v is not None}, [f"person:{star['uid']}", *refs], beats, slug=f"{team}:{star['uid']}:{now}"))
     return sorted(leads, key=lambda lead: -lead.score)[:8] + sorted(dropped, key=lambda lead: -lead.score)[:4]

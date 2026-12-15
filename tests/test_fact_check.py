@@ -256,3 +256,23 @@ def test_the_run_of_goals_half_time_and_a_clean_sheet_are_checked(small_world):
     leaky = _check(small_world, {"kind": "clean_sheet", "team": "Arsenal", "opponent": "Chelsea", "kept": True})
     assert leaky.verdict == "wrong" and leaky.truth.startswith("Arsenal conceded 1 in")
     assert _check(small_world, {"kind": "goal_order", **game}).verdict == "unknown"  # no order told
+
+
+def _international_lines(engine):
+    """The game files the player's international games under his club, and again under the next club (15 Dec 2026)."""
+    from app.models import world
+    line = {"person_uid": SCORER, "season_start": 2063, "kind": 4, "seq": 0, "league_uid": None, "starts": 3, "substitute_appearances": 0,
+            "rated_appearances": 0, "rating_total": 0, "goals": 2, "assists": 0, "player_of_match": 0, "goals_conceded": 0, "clean_sheets": 0,
+            "yellow_cards": 0, "red_cards": 0, "minutes": 0, "as_of": AS_OF}
+    with engine.begin() as c:
+        c.execute(world.WorldPlayerSeason.__table__.insert(), [{**line, "team_uid": CHELSEA}, {**line, "team_uid": LIVERPOOL}])
+        c.execute(world.WorldRetiredCaps.__table__.insert(), [{"person_uid": SCORER, "as_of": AS_OF, "caps": 12, "international_goals": 5,
+                                                          "u21_caps": 0, "u21_goals": 0}])
+
+
+def test_international_games_are_not_club_figures(small_world):
+    _season(small_world)
+    _international_lines(small_world)
+    assert _check(small_world, {"kind": "player_season", "player": "Sam Scorer", "competition": "all", "goals": 4}).verdict == "right"
+    assert _check(small_world, {"kind": "player_season", "player": "Sam Scorer", "competition": "all", "goals": 6}).verdict == "wrong"
+    assert _check(small_world, {"kind": "player_club", "player": "Sam Scorer", "club": "Chelsea", "goals": 6}).verdict == "wrong"

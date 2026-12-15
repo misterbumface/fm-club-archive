@@ -79,3 +79,14 @@ def test_after_the_last_question_the_writer_is_told_to_write(app, monkeypatch):
                                                         archive_questions.TOOLS, lambda name, args: "ok", 2)
     assert answer["headline"] == "H" and len(asked) == 2
     assert sent[2]["tool_choice"] == "none" and sent[2]["messages"][-1]["content"].startswith("That was the last question")
+
+
+def test_a_player_has_his_game_caps_not_his_international_lines(small_world):
+    from tests.test_fact_check import _international_lines
+
+    _season(small_world)
+    _international_lines(small_world)
+    with small_world.connect() as c:
+        player = json.loads(archive_questions.Archive(c, date(2063, 9, 3)).answer("player", {"name": "Sam Scorer"}))
+    assert player["caps"] == "12" and player["international_goals"] == "5"
+    assert all(line["kind"] != "international" for line in player["his_season"])

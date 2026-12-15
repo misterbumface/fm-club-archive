@@ -1048,8 +1048,7 @@ def _legend_profiles(w: _World) -> list[Lead]:
         clubs = w.rows("select team_uid, min(season_start) first, max(season_start) last, sum(starts + substitute_appearances) games, "
                        "sum(goals) goals from player_seasons where person_uid = :p and kind in (1, 2, 3) group by team_uid "
                        "having games > 0 order by games desc limit 4", p=uid)
-        caps = w.rows("select sum(starts + substitute_appearances) games, sum(goals) goals from player_seasons "
-                      "where person_uid = :p and kind = 4", p=uid)[0]
+        caps = q.caps_of(w.c, [uid]).get(uid) or {}  # the game's own counters, not the season lines summed (15 Dec 2026)
         awards = w.rows("select a.name, ap.year from award_places ap join awards a on a.fm_uid = ap.award_uid where ap.person_uid = :p "
                         "and ap.place = 1 order by ap.year", p=uid)
         main_club = clubs[0]["team_uid"] if clubs else None
@@ -1068,7 +1067,8 @@ def _legend_profiles(w: _World) -> list[Lead]:
                             "games": c["games"], "goals": c["goals"]} for c in clubs],
                  "trophies_by_competition": [{"competition": names.get(c["competition_uid"], {}).get("name"), "times": c["count"]}
                                              for c in cards],
-                 "national_team": {"games": caps["games"], "goals": caps["goals"]} if caps["games"] else None,
+                 "national_team": ({"games": caps["caps"], "goals": caps["international_goals"], **({"approximate": True} if caps.get("approximate") else {})}
+                                   if caps.get("caps") else None),
                  "individual_awards": [f"{a['name']} {a['year']}" for a in awards[:10]] or None}
         leads.append(Lead("legend_profile", f"Legends: {r['name']}, {r['goals']} goals in {r['games']} club games, {len(honours)} trophies",
                           w.until, score, facts, [f"person:{uid}"] + ([f"club:{main_club}"] if main_club else []),

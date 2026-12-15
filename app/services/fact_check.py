@@ -88,6 +88,10 @@ PROMPT = (
 )
 
 
+CLUB_KINDS = "1, 2, 3"  # league, cup, continental: the game files a player's international line under his club too (15 Dec 2026)
+CLUB_SCOPES = ("league", "cup", "continental")
+
+
 @dataclass
 class Finding:
     sentence: str
@@ -293,15 +297,17 @@ class Checker:
         if not person:
             return "unknown", ""
         rows = q._rows(self.c, "select kind, sum(starts + substitute_appearances) appearances, sum(goals) goals, sum(assists) assists "
-                               "from player_seasons where person_uid = :p and season_start = :s and kind > 0 group by kind", p=person, s=self.w.season)
+                               f"from player_seasons where person_uid = :p and season_start = :s and kind in ({CLUB_KINDS}) group by kind", p=person, s=self.w.season)
         if not rows:
             return "unknown", ""
         league = dict(next((r for r in rows if r["kind"] == 1), {"appearances": 0, "goals": 0, "assists": 0}))
         every = {k: sum(r[k] or 0 for r in rows) for k in ("appearances", "goals", "assists")}
         # the totals are the last save's: the games after the article's day come off
         leagues = ",".join(str(u) for u, c in self.w.competitions.items() if c.get("scope") == "league") or "0"
+        club = ",".join(str(u) for u, c in self.w.competitions.items() if c.get("scope") in CLUB_SCOPES) or "0"
         for r in q._rows(self.c, f"select competition_uid in ({leagues}) in_league, count(*) appearances, sum(goals) goals, sum(assists) assists "
-                                 "from player_games where person_uid = :p and played_on > :d and played_on >= :s and minutes > 0 group by 1",
+                                 f"from player_games where person_uid = :p and played_on > :d and played_on >= :s and minutes > 0 "
+                                 f"and competition_uid in ({club}) group by 1",
                          p=person, d=str(self.until), s=f"{self.w.season}-07-01"):
             for k in ("appearances", "goals", "assists"):
                 every[k] -= r[k] or 0
@@ -334,7 +340,7 @@ class Checker:
         if not person or not club:
             return "unknown", ""
         rows = q._rows(self.c, "select kind, sum(starts + substitute_appearances) games, sum(goals) goals from player_seasons "
-                               "where person_uid = :p and team_uid = :t and kind > 0 and season_start <= :s group by kind",
+                               f"where person_uid = :p and team_uid = :t and kind in ({CLUB_KINDS}) and season_start <= :s group by kind",
                        p=person, t=club, s=self.w.season)
         if not rows:
             return "unknown", ""

@@ -30,6 +30,11 @@ def _setup(c):
     c.execute(world.WorldPlayerSeason.__table__.insert(), [
         {"person_uid": VETERAN, "team_uid": CHELSEA, "season_start": 2062, "kind": 4, "seq": 0, "starts": 60, "substitute_appearances": 4, "goals": 12, "as_of": AS_OF, **ZEROS},
         {"person_uid": INJURED, "team_uid": CHELSEA, "season_start": 2062, "kind": 4, "seq": 0, "starts": 25, "substitute_appearances": 0, "goals": 1, "as_of": AS_OF, **ZEROS}])
+    # the caps are the game's own counters; the season lines above repeat under every club and are not caps (15 Dec 2026)
+    c.execute(world.WorldSave.__table__.insert(), [{"id": 6, "file_name": "w.fm", "game_date": date(2064, 2, 1)}])
+    c.execute(world.WorldPlayerSnapshot.__table__.insert(), [
+        {"person_uid": u, "save_id": 6, "height_cm": 180, "weight_kg": 75, "attributes": {}, "caps": caps, "international_goals": goals}
+        for u, caps, goals in ((VETERAN, 64, 12), (INJURED, 25, 1))])
     c.execute(world.WorldInjury.__table__.insert(), [{"person_uid": INJURED, "seq": 0, "injury": "broken lower leg", "injured_on": date(2064, 3, 20), "days": 60,
                                                       "severity": "Major", "place": "In a match", "cause": None, "treatment": None, "team_uid": None, "current": 1, "as_of": AS_OF}])
     c.execute(world.WorldPersonFeeling.__table__.insert(), [{"person_uid": VETERAN, "other_uid": MANAGER, "likes": 0, "reason": 0, "level": 50, "as_of": AS_OF}])

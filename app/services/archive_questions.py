@@ -27,7 +27,7 @@ SQL_GUIDE = (
     "competitions(fm_uid, name, scope: league/cup/continental/national_teams/youth/friendly, nation_uid, level: 1 top division).\n"
     "people(fm_uid, name, birth_date, nation_uid, team_uid, reputation_world 0-10000, staff_job, staff_team_uid, staff_since).\n"
     "player_seasons(person_uid, team_uid, season_start (2063 is 2063/64), kind: 0 friendly 1 league 2 cup 3 continental "
-    "4 international, league_uid, starts, substitute_appearances, goals, assists, rated_appearances, rating_total (tenths: "
+    "4 international (NOT caps: the same line repeats under each club; the player question gives caps), league_uid, starts, substitute_appearances, goals, assists, rated_appearances, rating_total (tenths: "
     "rating_total / rated_appearances / 10 is the average rating), clean_sheets, yellow_cards, red_cards, minutes).\n"
     "goals(fixture_id, scorer_uid, side: 0 home 1 away, minute, added_time, kind: 0 goal 1 own goal 2 penalty, 3-5 do not count).\n"
     "match_players(fixture_id, side, person_uid, played (minutes, 0 unused), rating, xg, goals, assists, shots, "
@@ -213,12 +213,12 @@ class Archive:
         p = q._rows(self.c, "select name, birth_date, team_uid, reputation_world from people where fm_uid = :u", u=uid)[0]
         season = self.w.played_season(p["team_uid"])  # in the summer, the season just ended (23 Nov 2026)
         rows = q._rows(self.c, "select team_uid, kind, league_uid, starts, substitute_appearances, goals, assists, rating_total, "
-                               "rated_appearances from player_seasons where person_uid = :u and season_start = :s and kind > 0", u=uid, s=season)
+                               "rated_appearances from player_seasons where person_uid = :u and season_start = :s and kind in (1, 2, 3)", u=uid, s=season)
         xg = {(r["team"], r["competition_uid"]): r for r in q._rows(  # by club and competition: a loan player has two clubs in one league
             self.c, "select case mp.side when 0 then f.home_uid else f.away_uid end team, f.competition_uid, round(sum(mp.xg), 2) xg, "
                     "sum(mp.shots) shots from match_players mp join fixtures f on f.id = mp.fixture_id "
                     "where mp.person_uid = :u and mp.played > 0 and f.date >= :s and f.date <= :d group by 1, 2", u=uid, s=f"{season}-07-01", d=str(self.until))}
-        kinds = {1: "league", 2: "cup", 3: "continental", 4: "international"}
+        kinds = {1: "league", 2: "cup", 3: "continental"}
         this = []
         for r in rows:
             line = {"team": self.w.name(r["team_uid"]), "kind": kinds.get(r["kind"], "other"),
@@ -233,10 +233,19 @@ class Archive:
                                  "sum(goals) goals from player_seasons where person_uid = :u and kind = 1 group by team_uid order by first", u=uid)
         return {"player": p["name"], "age": q.age_on(p["birth_date"], self.until) if p["birth_date"] else None,
                 "club": self.w.name(p["team_uid"]), "position": position_words(q.main_positions(self.c, [uid]).get(uid)),
+                **self._caps(uid),
                 "season": self.w.season_name(season), "his_season": this or f"no games in {q.season_label(season)}", "in_his_team": self._standing(uid, p["team_uid"]),
                 "league_career": [f"{self.w.name(r['team_uid'])}, {q.season_label(r['first'])}"
                                   f"{' to ' + q.season_label(r['last']) if r['last'] != r['first'] else ''}: {r['games']} games, {r['goals']} goals"
                                   for r in career]}
+
+    def _caps(self, uid: int) -> dict:
+        """His career caps from the game's counters (15 Dec 2026: the season lines of kind 4 repeat under every club)."""
+        found = q.caps_of(self.c, [uid]).get(uid)
+        if not found or not found["caps"]:
+            return {}
+        about = "about " if found.get("approximate") else ""
+        return {"caps": f"{about}{found['caps']}", "international_goals": f"{about}{found['international_goals']}"}
 
     def _standing(self, uid: int, team: int | None) -> str | None:
         """Whether a player is one of his club's regulars this season, from the team sheets."""
