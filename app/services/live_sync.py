@@ -37,6 +37,13 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    keeps the archive's competition and nation), a new concern is added, and a feeling or an open concern the watcher
    saw and the game then dropped is removed (the user's choice, 15 Dec 2026). Ended concerns stay as history. Nothing is
    removed because the watcher never saw it.
+6. club finances (round 18's step 7). On the save's day the watcher and the archive agreed on every club's bank and
+   yearly income (budgets on all but 28). The sync adds a finance row for each club and each game day after the save
+   (bank, budgets, yearly income); the debt stays empty there, as the watcher does not read debts: the debts table and
+   the last known debt figure stand. A club whose income lines changed after the save (a new deal) gets the game's
+   newest lines; the old ones are written down whole. The game holds 47 clubs (Brazilian lower leagues) as two first
+   teams, and the archive files their money under the copy's number: a watcher club whose number the archive has no
+   finances for takes the one team of its own that has them, if the save day's figures agree.
 """
 
 from __future__ import annotations
@@ -92,12 +99,15 @@ class Plan:
     differences: int = 0  # club and team fields that differ: held for review
     feelings: list[dict] = field(default_factory=list)  # {"table", "action": add|change|remove, row}
     concerns: list[dict] = field(default_factory=list)  # {"action": add|change|remove, row}
+    finances: list[dict] = field(default_factory=list)  # club_finances rows to add
+    incomes: list[dict] = field(default_factory=list)  # {"action": add|remove, club_incomes row}
     problem: str | None = None  # why nothing can be synced
 
     @property
     def count(self) -> int:
         return (len(self.transfers) + len(self.scores) + len(self.team_stats) + len(self.injuries) + len(self.recovered)
-                + len(self.clubs) + len(self.teams) + len(self.fills) + len(self.feelings) + len(self.concerns))
+                + len(self.clubs) + len(self.teams) + len(self.fills) + len(self.feelings) + len(self.concerns)
+                + len(self.finances) + len(self.incomes))
 
     def counts(self) -> dict:
         return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
@@ -105,7 +115,8 @@ class Plan:
                 "recovered": len(self.recovered), "injuries waiting": self.injuries_waiting, "clubs": len(self.clubs),
                 "teams": len(self.teams), "filled": len(self.fills), "differences": self.differences,
                 **{f"feelings {a}": sum(f["action"] == a for f in self.feelings) for a in ("add", "change", "remove")},
-                **{f"concerns {a}": sum(c["action"] == a for c in self.concerns) for a in ("add", "change", "remove")}}
+                **{f"concerns {a}": sum(c["action"] == a for c in self.concerns) for a in ("add", "change", "remove")},
+                "finance days": len(self.finances), "income lines": len(self.incomes)}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -160,6 +171,7 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
         _plan_matches(connection, live, newest["branch"], result)
         _plan_injuries(connection, live, newest["branch"], result)
         _plan_social(connection, live, newest["branch"], result)
+        _plan_finances(connection, live, newest["branch"], result)
     return result
 
 
@@ -380,6 +392,51 @@ def _plan_social(connection: Connection, live: sqlite3.Connection, branch: int, 
                 result.concerns.append({"action": "remove", **m})
 
 
+INCOME_ROW = ("club_uid", "seq", "kind", "total", "yearly", "starts", "ends", "renews", "as_of")
+
+
+def _plan_finances(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    rows: dict[int, dict] = defaultdict(dict)
+    for r in live.execute("select * from club_finances where branch = ? and game_date >= ? and game_date <= ?",
+                          (branch, result.since, result.live_date)):
+        rows[r["club_uid"]][r["game_date"]] = r
+    have = {}
+    for r in connection.execute(text("select club_uid, game_date, bank, yearly_income from club_finances")):
+        have.setdefault(r.club_uid, {})[str(r.game_date)[:10]] = (r.bank, r.yearly_income)
+    own_teams: dict[int, set] = defaultdict(set)
+    for team, club in live.execute("select team_uid, club_uid from teams where branch = ? and last_seen = ?", (branch, result.live_date)):
+        own_teams[club].add(team)
+    for club, by_day in rows.items():
+        target = club
+        if club not in have:  # a club the game holds as two first teams: the archive's number is one of its own teams
+            choices = [t for t in own_teams.get(club, ()) if t in have and t not in rows]
+            if len(choices) != 1:
+                continue
+            target = choices[0]
+            saved = by_day.get(result.since)
+            if saved is None or have[target].get(result.since) != (saved["bank"], saved["yearly_income"]):
+                continue
+        for day, r in sorted(by_day.items()):
+            if day > result.since and day not in have[target]:
+                result.finances.append({"club_uid": target, "game_date": day, "bank": r["bank"], "transfer_budget": r["transfer_budget"],
+                                        "wage_budget": r["wage_budget"], "yearly_income": r["yearly_income"], "debt": None})
+        days = sorted(by_day)
+        if days[-1] <= result.since or result.since not in by_day:
+            continue
+        line = lambda x: (x["kind"], x["total"], x["yearly"], x["starts"], x["ends"], x["renews"])
+        then, now = (sorted(map(line, json.loads(by_day[d]["incomes_json"]))) for d in (result.since, days[-1]))
+        mine = [dict(r) for r in connection.execute(text(f"select {', '.join(INCOME_ROW)} from club_incomes where club_uid = :c order by seq"),
+                                                    {"c": target}).mappings()]
+        if now == then or sorted(line({**m, "starts": _day(m["starts"]), "ends": _day(m["ends"])}) for m in mine) != then:
+            continue  # unchanged since the save, or the archive's lines are not the ones the watcher saw then
+        for m in mine:
+            result.incomes.append({"action": "remove", **{k: _day(v) if k in ("starts", "ends", "as_of") else v for k, v in m.items()}})
+        seq = max((m["seq"] for m in mine), default=-1) + 1
+        for k, x in enumerate(sorted(json.loads(by_day[days[-1]]["incomes_json"]), key=lambda x: -x["yearly"])):
+            result.incomes.append({"action": "add", "club_uid": target, "seq": seq + k, **{c: x[c] for c in INCOME_ROW[2:8]},
+                                   "as_of": days[-1]})
+
+
 def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan:
     """Add what plan() finds, in one transaction, and write down each added row and each filled fixture."""
     with engine.begin() as connection:
@@ -429,6 +486,18 @@ def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan
                 connection.execute(text(f"delete from person_concerns where {where}"), c)
                 key = [c[k] for k in CONCERN_ROW]
             log.append((f"person_concerns {c['action']}", key))
+        if result.finances:
+            columns = ("club_uid", "game_date", "bank", "transfer_budget", "wage_budget", "yearly_income", "debt")
+            connection.execute(text(f"insert into club_finances ({', '.join(columns)}) values ({', '.join(':' + c for c in columns)})"),
+                               result.finances)
+            log += [("club_finances", [r["club_uid"], r["game_date"]]) for r in result.finances]
+        for r in result.incomes:
+            if r["action"] == "remove":
+                connection.execute(text("delete from club_incomes where club_uid = :club_uid and seq = :seq"), r)
+                log.append(("club_incomes remove", [r[k] for k in INCOME_ROW]))
+            else:
+                connection.execute(text(f"insert into club_incomes ({', '.join(INCOME_ROW)}) values ({', '.join(':' + k for k in INCOME_ROW)})"), r)
+                log.append(("club_incomes add", [r["club_uid"], r["seq"]]))
         if result.transfers:
             marks = ", ".join(f":{c}" for c in TRANSFER_COLUMNS)
             connection.execute(text(f"insert into transfers ({', '.join(TRANSFER_COLUMNS)}) values ({marks})"), result.transfers)
@@ -487,6 +556,9 @@ UNDO = {
                               + " where person_uid = :k0 and seq = :k1",
     "person_concerns remove": f"insert into person_concerns ({', '.join(CONCERN_ROW)}) values ({', '.join(f':k{i}' for i in range(len(CONCERN_ROW)))})",
 }
+UNDO["club_finances"] = "delete from club_finances where club_uid = :k0 and game_date = :k1"
+UNDO["club_incomes add"] = "delete from club_incomes where club_uid = :k0 and seq = :k1"
+UNDO["club_incomes remove"] = f"insert into club_incomes ({', '.join(INCOME_ROW)}) values ({', '.join(f':k{i}' for i in range(len(INCOME_ROW)))})"
 for _table, _other in FEELINGS.items():
     _where = f"person_uid = :k0 and {_other} = :k1 and likes = :k2"
     UNDO[f"{_table} add"] = f"delete from {_table} where {_where}"

@@ -65,6 +65,8 @@ def _live(tmp_path, save=SAVE, game_date="2063-07-05"):
         league_nation_uid integer, first_seen text, last_seen text, primary key (club_uid, branch, first_seen))""")
     c.execute("""create table person_social (person_uid integer, game_date text, branch integer, feelings_json text,
         club_feelings_json text, concerns_json text, primary key (person_uid, game_date, branch))""")
+    c.execute("""create table club_finances (club_uid integer, game_date text, branch integer, bank integer, transfer_budget integer,
+        wage_budget integer, yearly_income integer, incomes_json text, primary key (club_uid, game_date, branch))""")
     c.execute("""create table contracts (person_uid integer, team_uid integer, job text, wage integer, branch integer, signed text,
         joined text, expires text, linked integer, first_seen text, last_seen text)""")
     c.commit(); c.close()
@@ -304,3 +306,38 @@ def test_social_adds_what_the_save_missed_and_follows_the_game_after_it(small_wo
     assert [tuple(x) for x in concerns] == [(0, 38, 2, 77, "2063-07-03"), (1, 27, 2, None, "2062-02-01"), (3, 41, 1, None, None)]
     live_sync.undo_last(small_world)
     assert state() == before
+
+
+DOUBLE = 3_100_001  # the game's own number for a club it holds as two first teams; the archive files it under Arsenal's
+
+
+def test_finances_add_each_day_after_the_save_and_follow_new_deals(small_world, tmp_path):
+    with small_world.begin() as c:
+        c.execute(text("insert into club_finances (club_uid, game_date, bank, transfer_budget, wage_budget, yearly_income, debt) values"
+                       " (:c, :d, 100, 10, 5, 50, 7), (:a, :d, 300, 30, 15, 90, null)"), {"c": CHELSEA, "a": ARSENAL, "d": AS_OF.isoformat()})
+        c.execute(text("insert into club_incomes values (:c, 0, 1, 90, 30, '2060-07-01', '2063-07-02', 1, :d)"), {"c": CHELSEA, "d": AS_OF.isoformat()})
+    old_deal = {"kind": 1, "total": 90, "yearly": 30, "starts": "2060-07-01", "ends": "2063-07-02", "renews": 1}
+    new_deal = {"kind": 1, "total": 120, "yearly": 40, "starts": "2063-07-03", "ends": "2066-07-03", "renews": 1}
+    live = _live(tmp_path)
+    c = sqlite3.connect(live)
+    c.executemany("insert into club_finances values (?, ?, 1, ?, ?, ?, ?, ?)", [
+        (CHELSEA, "2063-07-01", 100, 10, 5, 50, json.dumps([old_deal])),
+        (CHELSEA, "2063-07-03", 120, 10, 5, 60, json.dumps([new_deal])),
+        (DOUBLE, "2063-07-01", 300, 30, 15, 90, "[]"),
+        (DOUBLE, "2063-07-04", 310, 30, 15, 90, "[]")])
+    c.executemany("insert into teams (team_uid, branch, club_uid, number, last_seen) values (?, 1, ?, ?, '2063-07-05')",
+                  [(DOUBLE, DOUBLE, 60), (ARSENAL, DOUBLE, 61)])
+    c.commit(); c.close()
+
+    def money():
+        with small_world.connect() as c:
+            return (c.execute(text("select club_uid, game_date, bank, debt from club_finances order by club_uid, game_date")).all(),
+                    c.execute(text("select club_uid, seq, total, ends from club_incomes order by club_uid, seq")).all())
+    before = money()
+    live_sync.apply(small_world, live, SAVE + ".fm")
+    finances, incomes = money()
+    assert [tuple(r) for r in finances] == [(CHELSEA, "2063-07-01", 100, 7), (CHELSEA, "2063-07-03", 120, None),
+                                            (ARSENAL, "2063-07-01", 300, None), (ARSENAL, "2063-07-04", 310, None)]
+    assert [tuple(r) for r in incomes] == [(CHELSEA, 1, 120, "2066-07-03")]
+    live_sync.undo_last(small_world)
+    assert money() == before
