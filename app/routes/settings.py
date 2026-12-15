@@ -257,7 +257,7 @@ def live_sync_now():
               f" {c['injuries']} past injuries, {c['recovered']} players over an injury, {c['clubs']} clubs, {c['teams']} teams,"
               f" {c['filled']} empty fields filled, {c['feelings add'] + c['feelings change'] + c['feelings remove']} feelings and"
               f" {c['concerns add'] + c['concerns change'] + c['concerns remove']} concerns brought up to date,"
-              f" {c['finance days']} club finance days, {c['income lines']} income line changes."
+              f" {c['finance days']} club finance days, {c['income lines']} income line changes, {c['goals']} goals."
               + (f" {c['transfers waiting']} transfers wait for their player or team." if c["transfers waiting"] else ""), "success")
     return redirect(url_for("settings.index", _anchor="live-sync"))
 

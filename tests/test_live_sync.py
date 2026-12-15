@@ -65,6 +65,10 @@ def _live(tmp_path, save=SAVE, game_date="2063-07-05"):
         league_nation_uid integer, first_seen text, last_seen text, primary key (club_uid, branch, first_seen))""")
     c.execute("""create table person_social (person_uid integer, game_date text, branch integer, feelings_json text,
         club_feelings_json text, concerns_json text, primary key (person_uid, game_date, branch))""")
+    c.execute("""create table goals (home_uid integer, away_uid integer, match_date text, branch integer, seq integer, scorer_uid integer,
+        side integer, minute integer, added_time integer, kind integer, primary key (home_uid, away_uid, match_date, branch, seq))""")
+    c.execute("""create table match_players (home_uid integer, away_uid integer, match_date text, branch integer, side integer, seq integer,
+        person_uid integer, stats_json text, seen_on text, primary key (home_uid, away_uid, match_date, branch, side, seq))""")
     c.execute("""create table club_finances (club_uid integer, game_date text, branch integer, bank integer, transfer_budget integer,
         wage_budget integer, yearly_income integer, incomes_json text, primary key (club_uid, game_date, branch))""")
     c.execute("""create table contracts (person_uid integer, team_uid integer, job text, wage integer, branch integer, signed text,
@@ -341,3 +345,69 @@ def test_finances_add_each_day_after_the_save_and_follow_new_deals(small_world, 
     assert [tuple(r) for r in incomes] == [(CHELSEA, 1, 120, "2066-07-03")]
     live_sync.undo_last(small_world)
     assert money() == before
+
+
+def test_a_new_match_gets_goals_that_give_its_score_and_its_players(small_world, tmp_path):
+    """Chelsea 2-1 Liverpool on 2 July: Myers twice (one disallowed goal between), a Liverpool goal. The fixture of
+    5 July (the newest day) waits; a goal list that does not give the score is held."""
+    _with_fixtures(small_world)
+    with small_world.begin() as c:
+        c.execute(world.WorldPerson.__table__.insert(), [{"fm_uid": NEWCOMER, "name": "New Comer", "as_of": AS_OF}])
+    live = _live(tmp_path)
+    c = sqlite3.connect(live)
+    c.executemany("insert into goals values (?, ?, ?, 1, ?, ?, ?, ?, 0, ?)", [
+        (CHELSEA, LIVERPOOL, "2063-07-02", 0, MYERS, 0, 10, 0),
+        (CHELSEA, LIVERPOOL, "2063-07-02", 1, MYERS, 0, 30, 3),  # not counted
+        (CHELSEA, LIVERPOOL, "2063-07-02", 2, NEWCOMER, 1, 50, 0),
+        (CHELSEA, LIVERPOOL, "2063-07-02", 3, MYERS, 0, 80, 2)])
+    keeper = {"played": 1, "rating": 7.1, "distance": 0, "xg": 0.0, "saves_held": 3, "start_slot": 1, "end_slot": 1, "xg_faced": 1.2,
+              "xg_on_target_faced": 0.9, "shirt_number": 1}
+    striker = {"played": 1, "rating": 8.4, "distance": 10500.5, "xg": 1.23456, "goals": 2, "start_slot": 0, "end_slot": 0, "shirt_number": 9,
+               "xg_faced": 0.0}
+    c.executemany("insert into match_players values (?, ?, ?, 1, ?, ?, ?, ?, ?)", [
+        (CHELSEA, LIVERPOOL, "2063-07-02", 0, 0, 2002000001, json.dumps(keeper), "2063-07-02"),
+        (CHELSEA, LIVERPOOL, "2063-07-02", 0, 1, MYERS, json.dumps(striker), "2063-07-02")])
+    c.commit(); c.close()
+    with small_world.connect() as c:
+        plan = live_sync.plan(c, live, SAVE + ".fm")
+    assert [(g["seq"], g["kind"], g["scorer_uid"]) for g in plan.goals] == [(0, 0, MYERS), (1, 3, MYERS), (2, 0, NEWCOMER), (3, 2, MYERS)]
+    assert plan.match_players == []  # line-ups wait (live_sync.LINE_UPS)
+    monkeypatch_on = live_sync.LINE_UPS
+    live_sync.LINE_UPS = True
+    try:
+        with small_world.connect() as c:
+            keeper_row, striker_row = live_sync.plan(c, live, SAVE + ".fm").match_players
+    finally:
+        live_sync.LINE_UPS = monkeypatch_on
+    assert keeper_row["start_position"] == "GK" and keeper_row["xg_faced"] == 1.2 and keeper_row["person_uid"] is None  # not in the archive
+    assert striker_row["xg"] == 1.235 and striker_row["xg_faced"] is None and striker_row["distance"] == 10500.5 and striker_row["goals"] == 2
+    live_sync.apply(small_world, live, SAVE + ".fm")
+    with small_world.connect() as c:
+        assert c.execute(text("select count(*) from goals where fixture_id = 9001")).scalar() == 4
+        assert c.execute(text("select count(*) from match_players where fixture_id = 9001")).scalar() == 0
+    live_sync.undo_last(small_world)
+    with small_world.connect() as c:
+        assert c.execute(text("select count(*) from goals where fixture_id = 9001")).scalar() == 0
+
+
+def test_a_goal_by_a_scorer_the_archive_does_not_know_waits(small_world, tmp_path):
+    _with_fixtures(small_world)
+    live = _live(tmp_path)
+    c = sqlite3.connect(live)
+    c.executemany("insert into goals values (?, ?, '2063-07-02', 1, ?, ?, ?, ?, 0, 0)",
+                  [(CHELSEA, LIVERPOOL, 0, MYERS, 0, 10), (CHELSEA, LIVERPOOL, 1, MYERS, 0, 20), (CHELSEA, LIVERPOOL, 2, 2009999999, 1, 30)])
+    c.commit(); c.close()
+    with small_world.connect() as c:
+        plan = live_sync.plan(c, live, SAVE + ".fm")
+    assert plan.goals == [] and plan.goals_waiting == 1
+
+
+def test_a_goal_list_that_does_not_give_the_score_waits(small_world, tmp_path):
+    _with_fixtures(small_world)
+    live = _live(tmp_path)
+    c = sqlite3.connect(live)
+    c.execute("insert into goals values (?, ?, '2063-07-02', 1, 0, ?, 0, 10, 0, 0)", (CHELSEA, LIVERPOOL, MYERS))  # 1-0, not 2-1
+    c.commit(); c.close()
+    with small_world.connect() as c:
+        plan = live_sync.plan(c, live, SAVE + ".fm")
+    assert plan.goals == [] and plan.goals_waiting == 1

@@ -44,6 +44,14 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    newest lines; the old ones are written down whole. The game holds 47 clubs (Brazilian lower leagues) as two first
    teams, and the archive files their money under the copy's number: a watcher club whose number the archive has no
    finances for takes the one team of its own that has them, if the save day's figures agree.
+7. goals and players of new matches (round 18's steps 8 and 9). A match the archive has no goals for gets the
+   watcher's list when its counted goals (normal, own goal, penalty: kinds 0-2) give the match's score side by side;
+   disallowed goals and shoot-out kicks come with it, as the importer keeps them. The watcher has no assists: those
+   stay empty. A list with a scorer the archive does not know waits (the archive has no goal without its scorer).
+   Many lower-league games have no goal list in either source; they stay without.
+   Line-ups wait: on 15 Dec 2026 only 6 of 109 new matches had every player named (1,890 watcher lines without a
+   person, 420 people in neither the archive nor the watcher's player export), so LINE_UPS is off until the watcher
+   reads match players' identities. The code below writes them as the importer does once it is on.
 """
 
 from __future__ import annotations
@@ -101,13 +109,16 @@ class Plan:
     concerns: list[dict] = field(default_factory=list)  # {"action": add|change|remove, row}
     finances: list[dict] = field(default_factory=list)  # club_finances rows to add
     incomes: list[dict] = field(default_factory=list)  # {"action": add|remove, club_incomes row}
+    goals: list[dict] = field(default_factory=list)  # goals rows to add
+    goals_waiting: int = 0  # new matches whose goal list does not give their score
+    match_players: list[dict] = field(default_factory=list)  # match_players rows to add
     problem: str | None = None  # why nothing can be synced
 
     @property
     def count(self) -> int:
         return (len(self.transfers) + len(self.scores) + len(self.team_stats) + len(self.injuries) + len(self.recovered)
                 + len(self.clubs) + len(self.teams) + len(self.fills) + len(self.feelings) + len(self.concerns)
-                + len(self.finances) + len(self.incomes))
+                + len(self.finances) + len(self.incomes) + len(self.goals) + len(self.match_players))
 
     def counts(self) -> dict:
         return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
@@ -116,7 +127,8 @@ class Plan:
                 "teams": len(self.teams), "filled": len(self.fills), "differences": self.differences,
                 **{f"feelings {a}": sum(f["action"] == a for f in self.feelings) for a in ("add", "change", "remove")},
                 **{f"concerns {a}": sum(c["action"] == a for c in self.concerns) for a in ("add", "change", "remove")},
-                "finance days": len(self.finances), "income lines": len(self.incomes)}
+                "finance days": len(self.finances), "income lines": len(self.incomes), "goals": len(self.goals),
+                "goal lists waiting": self.goals_waiting, "match players": len(self.match_players)}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -172,6 +184,7 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
         _plan_injuries(connection, live, newest["branch"], result)
         _plan_social(connection, live, newest["branch"], result)
         _plan_finances(connection, live, newest["branch"], result)
+        _plan_match_details(connection, live, newest["branch"], result)
     return result
 
 
@@ -437,6 +450,58 @@ def _plan_finances(connection: Connection, live: sqlite3.Connection, branch: int
                                    "as_of": days[-1]})
 
 
+LINE_UPS = False  # see 7. in the module text
+COUNTED = (0, 1, 2)  # fm_save Goal kinds that count: normal, own goal, penalty (3 not counted, 4/5 shoot-out kicks)
+GOAL_ROW = ("fixture_id", "seq", "scorer_uid", "side", "minute", "added_time", "kind", "assist_uid")
+
+
+def _plan_match_details(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    from app.models.world import MATCH_PLAYER_FIGURES
+
+    filled = {s["id"]: s for s in result.scores}
+    span = (branch, result.since, result.live_date)
+    goals, players = defaultdict(list), defaultdict(list)
+    for r in live.execute("select * from goals where branch = ? and match_date >= ? and match_date < ? order by seq", span):
+        goals[(r["home_uid"], r["away_uid"], r["match_date"])].append(r)
+    for r in live.execute("select * from match_players where branch = ? and match_date >= ? and match_date < ? order by side, seq", span):
+        players[(r["home_uid"], r["away_uid"], r["match_date"])].append(r)
+    people = _known(connection, "people", {r["scorer_uid"] for rows in goals.values() for r in rows if r["scorer_uid"]}
+                    | {r["person_uid"] for rows in players.values() for r in rows if r["person_uid"]})
+    for key in goals.keys() | players.keys():
+        home, away, day = key
+        f = connection.execute(text("select id, home_goals, away_goals, home_goals_after_extra_time, away_goals_after_extra_time"
+                                    " from fixtures where date = :d and home_uid = :h and away_uid = :a"), {"d": day, "h": home, "a": away}).first()
+        if f is None:
+            continue
+        score = filled.get(f.id) or f._asdict()
+        if score["home_goals"] is None:
+            continue
+        final = (score["home_goals_after_extra_time"] if score["home_goals_after_extra_time"] is not None else score["home_goals"],
+                 score["away_goals_after_extra_time"] if score["away_goals_after_extra_time"] is not None else score["away_goals"])
+        if goals.get(key) and not connection.execute(text("select 1 from goals where fixture_id = :f"), {"f": f.id}).first():
+            listed = goals[key]
+            gives_score = tuple(sum(g["side"] == s and g["kind"] in COUNTED for g in listed) for s in (0, 1)) == final
+            if gives_score and all(g["scorer_uid"] in people for g in listed):
+                result.goals += [{"fixture_id": f.id, "seq": g["seq"], "scorer_uid": g["scorer_uid"],
+                                  "side": g["side"], "minute": g["minute"], "added_time": g["added_time"], "kind": g["kind"],
+                                  "assist_uid": None} for g in listed]
+            else:
+                result.goals_waiting += 1
+        if LINE_UPS and players.get(key) and not connection.execute(text("select 1 from match_players where fixture_id = :f"), {"f": f.id}).first():
+            for r in players[key]:
+                s = json.loads(r["stats_json"])
+                start, end = fm_save.position_name(s.get("start_slot") or 0), fm_save.position_name(s.get("end_slot") or 0)
+                keeper = "GK" in (start, end) or bool(sum(s.get(k) or 0 for k in ("saves_held", "saves_parried", "saves_tipped", "goals_conceded")))
+                keeper_xg = keeper or bool(s.get("xg_faced") or s.get("xg_on_target_faced"))
+                result.match_players.append({
+                    **{k: s.get(k) or 0 for k in MATCH_PLAYER_FIGURES}, "fixture_id": f.id, "side": r["side"], "seq": r["seq"],
+                    "person_uid": r["person_uid"] if r["person_uid"] in people else None, "played": int(bool(s.get("played"))),
+                    "rating": s.get("rating") or None, "distance": s.get("distance") or None, "xg": round(s.get("xg") or 0, 3),
+                    "shirt_number": s.get("shirt_number") or None, "xa": s.get("xa"),
+                    "xg_faced": s.get("xg_faced") if keeper_xg else None, "xg_on_target_faced": s.get("xg_on_target_faced") if keeper_xg else None,
+                    "start_position": start, "end_position": end, "as_of": result.live_date})
+
+
 def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan:
     """Add what plan() finds, in one transaction, and write down each added row and each filled fixture."""
     with engine.begin() as connection:
@@ -498,6 +563,14 @@ def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan
             else:
                 connection.execute(text(f"insert into club_incomes ({', '.join(INCOME_ROW)}) values ({', '.join(':' + k for k in INCOME_ROW)})"), r)
                 log.append(("club_incomes add", [r["club_uid"], r["seq"]]))
+        if result.goals:
+            connection.execute(text(f"insert into goals ({', '.join(GOAL_ROW)}) values ({', '.join(':' + k for k in GOAL_ROW)})"), result.goals)
+            log += [("goals", [r["fixture_id"], r["seq"]]) for r in result.goals]
+        if result.match_players:
+            columns = list(result.match_players[0])
+            connection.execute(text(f"insert into match_players ({', '.join(columns)}) values ({', '.join(':' + c for c in columns)})"),
+                               result.match_players)
+            log += [("match_players", [r["fixture_id"], r["side"], r["seq"]]) for r in result.match_players]
         if result.transfers:
             marks = ", ".join(f":{c}" for c in TRANSFER_COLUMNS)
             connection.execute(text(f"insert into transfers ({', '.join(TRANSFER_COLUMNS)}) values ({marks})"), result.transfers)
@@ -556,6 +629,8 @@ UNDO = {
                               + " where person_uid = :k0 and seq = :k1",
     "person_concerns remove": f"insert into person_concerns ({', '.join(CONCERN_ROW)}) values ({', '.join(f':k{i}' for i in range(len(CONCERN_ROW)))})",
 }
+UNDO["goals"] = "delete from goals where fixture_id = :k0 and seq = :k1"
+UNDO["match_players"] = "delete from match_players where fixture_id = :k0 and side = :k1 and seq = :k2"
 UNDO["club_finances"] = "delete from club_finances where club_uid = :k0 and game_date = :k1"
 UNDO["club_incomes add"] = "delete from club_incomes where club_uid = :k0 and seq = :k1"
 UNDO["club_incomes remove"] = f"insert into club_incomes ({', '.join(INCOME_ROW)}) values ({', '.join(f':k{i}' for i in range(len(INCOME_ROW)))})"
