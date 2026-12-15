@@ -63,6 +63,8 @@ def _live(tmp_path, save=SAVE, game_date="2063-07-05"):
     c.execute("insert into teams (team_uid, branch, number, last_seen) values (?, 1, 7, '2063-07-05')", (CHELSEA,))
     c.execute("""create table clubs (club_uid integer, branch integer, name text, short_name text, nation_uid integer,
         league_nation_uid integer, first_seen text, last_seen text, primary key (club_uid, branch, first_seen))""")
+    c.execute("""create table person_social (person_uid integer, game_date text, branch integer, feelings_json text,
+        club_feelings_json text, concerns_json text, primary key (person_uid, game_date, branch))""")
     c.execute("""create table contracts (person_uid integer, team_uid integer, job text, wage integer, branch integer, signed text,
         joined text, expires text, linked integer, first_seen text, last_seen text)""")
     c.commit(); c.close()
@@ -260,3 +262,45 @@ def test_clubs_the_archive_lacks_are_added_and_blanks_filled_differences_held(sm
     with small_world.connect() as c:
         assert c.execute(text("select count(*) from clubs where fm_uid = :u"), {"u": NEW_CLUB}).scalar() == 0
         assert c.execute(text("select reputation from teams where fm_uid = :u"), {"u": CHELSEA}).scalar() is None
+
+
+def _concern(kind, started, ended=None, stage=1):
+    return {"started": started, "ended": ended, "ref": None, "ref2": None, "code": 1, "stage": stage, "kind": kind, "about_person_uid": None}
+
+
+def test_social_adds_what_the_save_missed_and_follows_the_game_after_it(small_world, tmp_path):
+    """Myers on the save's day: likes and dislikes the newcomer, likes Chelsea (the archive missed that), an open concern
+    A (with the archive's competition), an ended B, an open D. Three days later: he likes the newcomer more, the dislike
+    and D are gone, A has ended, a new C has begun, B has dropped out of the game's list."""
+    with small_world.begin() as c:
+        c.execute(world.WorldPerson.__table__.insert(), [{"fm_uid": NEWCOMER, "name": "New Comer", "as_of": AS_OF}])
+        c.execute(text("insert into person_feelings values (:p, :o, 1, 6, 50, :d), (:p, :o, 0, 2, 10, :d)"), {"p": MYERS, "o": NEWCOMER, "d": AS_OF.isoformat()})
+        c.execute(text("insert into person_concerns (person_uid, seq, kind, code, stage, competition_uid, started, ended, as_of) values"
+                       " (:p, 0, 38, 1, 1, 77, '2063-01-01', null, :d), (:p, 1, 27, 1, 2, null, '2062-01-01', '2062-02-01', :d),"
+                       " (:p, 2, 40, 1, 1, null, '2063-03-01', null, :d)"), {"p": MYERS, "d": AS_OF.isoformat()})
+    live = _live(tmp_path)
+    then = ([[NEWCOMER, 1, 6, 50], [NEWCOMER, 0, 2, 10]], [[CHELSEA, 1, 1, 100]],
+            [_concern(38, "2063-01-01"), _concern(27, "2062-01-01", "2062-02-01", 2), _concern(40, "2063-03-01")])
+    now = ([[NEWCOMER, 1, 6, 80]], [[CHELSEA, 1, 1, 100]], [_concern(38, "2063-01-01", "2063-07-03", 2), _concern(41, "2063-07-02")])
+    c = sqlite3.connect(live)
+    c.executemany("insert into person_social values (?, ?, 1, ?, ?, ?)",
+                  [(MYERS, day, *map(json.dumps, state)) for day, state in (("2063-07-01", then), ("2063-07-04", now))])
+    c.commit(); c.close()
+
+    def state():
+        with small_world.connect() as c:
+            return (c.execute(text("select other_uid, likes, level from person_feelings where person_uid = :p order by likes"), {"p": MYERS}).all(),
+                    c.execute(text("select club_uid, level from person_club_feelings where person_uid = :p"), {"p": MYERS}).all(),
+                    c.execute(text("select seq, kind, stage, competition_uid, ended from person_concerns where person_uid = :p order by seq"),
+                              {"p": MYERS}).all())
+    before = state()
+    with small_world.connect() as c:
+        counts = live_sync.plan(c, live, SAVE + ".fm").counts()
+    assert (counts["feelings add"], counts["feelings change"], counts["feelings remove"]) == (1, 1, 1)
+    assert (counts["concerns add"], counts["concerns change"], counts["concerns remove"]) == (1, 1, 1)
+    live_sync.apply(small_world, live, SAVE + ".fm")
+    feelings, clubs, concerns = state()
+    assert [tuple(f) for f in feelings] == [(NEWCOMER, 1, 80)] and [tuple(x) for x in clubs] == [(CHELSEA, 100)]
+    assert [tuple(x) for x in concerns] == [(0, 38, 2, 77, "2063-07-03"), (1, 27, 2, None, "2062-02-01"), (3, 41, 1, None, None)]
+    live_sync.undo_last(small_world)
+    assert state() == before

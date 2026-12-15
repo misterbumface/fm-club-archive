@@ -30,6 +30,13 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    move or a result. It also fills what the archive left empty: a team's reputation (1,601 first teams had none) and
    stadium (only stadiums the archive has), a club's nations. Differences are held for review: a team's club, a
    changed reputation, age limit or stadium.
+5. person social: feelings about people and clubs, and concerns (round 18's step 6). On 22 Nov 2064 the watcher and
+   the archive agreed on every shared feeling, but the watcher saw 9,227 feelings about people and 1,186 about clubs
+   the save reader missed: the sync adds what the archive lacks. For a person whose feelings or concerns changed after
+   the save it also brings the archive to the game's newest state: a changed feeling or concern is updated (a concern
+   keeps the archive's competition and nation), a new concern is added, and a feeling or an open concern the watcher
+   saw and the game then dropped is removed (the user's choice, 15 Dec 2026). Ended concerns stay as history. Nothing is
+   removed because the watcher never saw it.
 """
 
 from __future__ import annotations
@@ -83,18 +90,22 @@ class Plan:
     teams: list[dict] = field(default_factory=list)  # teams rows to add
     fills: list[dict] = field(default_factory=list)  # {"table", "fm_uid", "column", "value"}: an empty field filled
     differences: int = 0  # club and team fields that differ: held for review
+    feelings: list[dict] = field(default_factory=list)  # {"table", "action": add|change|remove, row}
+    concerns: list[dict] = field(default_factory=list)  # {"action": add|change|remove, row}
     problem: str | None = None  # why nothing can be synced
 
     @property
     def count(self) -> int:
         return (len(self.transfers) + len(self.scores) + len(self.team_stats) + len(self.injuries) + len(self.recovered)
-                + len(self.clubs) + len(self.teams) + len(self.fills))
+                + len(self.clubs) + len(self.teams) + len(self.fills) + len(self.feelings) + len(self.concerns))
 
     def counts(self) -> dict:
         return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
                 "team stats": len(self.team_stats), "matches waiting": self.matches_waiting, "injuries": len(self.injuries),
                 "recovered": len(self.recovered), "injuries waiting": self.injuries_waiting, "clubs": len(self.clubs),
-                "teams": len(self.teams), "filled": len(self.fills), "differences": self.differences}
+                "teams": len(self.teams), "filled": len(self.fills), "differences": self.differences,
+                **{f"feelings {a}": sum(f["action"] == a for f in self.feelings) for a in ("add", "change", "remove")},
+                **{f"concerns {a}": sum(c["action"] == a for c in self.concerns) for a in ("add", "change", "remove")}}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -148,6 +159,7 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
         _plan_transfers(connection, live, newest["branch"], result)
         _plan_matches(connection, live, newest["branch"], result)
         _plan_injuries(connection, live, newest["branch"], result)
+        _plan_social(connection, live, newest["branch"], result)
     return result
 
 
@@ -300,6 +312,74 @@ def _plan_injuries(connection: Connection, live: sqlite3.Connection, branch: int
                 result.injuries_waiting += 1
 
 
+FEELINGS = {"person_feelings": "other_uid", "person_club_feelings": "club_uid"}
+CONCERN_FIELDS = ("stage", "ref", "ref2", "about_person_uid", "ended")  # what a concern's moving on changes
+CONCERN_ROW = ("person_uid", "seq", "kind", "code", "stage", "ref", "ref2", "about_person_uid", "competition_uid", "nation_uid",
+               "started", "ended", "as_of")
+
+
+def _day(value):
+    return str(value)[:10] if value is not None else None
+
+
+def _plan_social(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    states: dict[int, dict] = defaultdict(dict)  # person: {game day: (feelings, club feelings, concerns)}
+    for r in live.execute("select person_uid, game_date, feelings_json, club_feelings_json, concerns_json from person_social"
+                          " where branch = ? and game_date <= ?", (branch, result.live_date)):
+        states[r["person_uid"]][r["game_date"]] = (json.loads(r["feelings_json"]), json.loads(r["club_feelings_json"]),
+                                                   json.loads(r["concerns_json"]))
+    people = {uid for (uid,) in connection.execute(text("select fm_uid from people"))}
+    clubs = {uid for (uid,) in connection.execute(text("select fm_uid from clubs"))} | {c["fm_uid"] for c in result.clubs}
+    for i, (table, other) in enumerate(FEELINGS.items()):
+        known = people if i == 0 else clubs
+        have: dict[int, dict] = defaultdict(dict)
+        for p, o, likes, reason, level, as_of in connection.execute(text(f"select person_uid, {other}, likes, reason, level, as_of from {table}")):
+            have[p][(o, likes)] = (reason, level, _day(as_of))
+        for uid, by_day in states.items():
+            if uid not in people:
+                continue
+            newest = max(by_day)
+            now = {(o, likes): (reason, level) for o, likes, reason, level in by_day[newest][i] if o in known}
+            mine = have.get(uid, {})
+            for key, (reason, level) in now.items():
+                row = {"person_uid": uid, other: key[0], "likes": key[1], "reason": reason, "level": level, "as_of": result.live_date}
+                if key not in mine:
+                    result.feelings.append({"table": table, "action": "add", **row})
+                elif newest > result.since and mine[key][:2] != (reason, level):
+                    result.feelings.append({"table": table, "action": "change", **row})
+            if newest > result.since:
+                seen = {(o, likes) for day, state in by_day.items() if day < newest for o, likes, _, _ in state[i]}
+                for key in (mine.keys() & seen) - now.keys():
+                    reason, level, as_of = mine[key]
+                    result.feelings.append({"table": table, "action": "remove", "person_uid": uid, other: key[0], "likes": key[1],
+                                            "reason": reason, "level": level, "as_of": as_of})
+    have_concerns: dict[int, list] = defaultdict(list)
+    for r in connection.execute(text(f"select {', '.join(CONCERN_ROW)} from person_concerns")).mappings():
+        have_concerns[r["person_uid"]].append({k: (_day(v) if k in ("started", "ended", "as_of") else v) for k, v in r.items()})
+    for uid, by_day in states.items():
+        newest = max(by_day)
+        if newest <= result.since or uid not in people:
+            continue
+        mine = list(have_concerns.get(uid, ()))
+        next_seq = max((c["seq"] for c in mine), default=-1) + 1
+        seen = {(c["kind"], c["code"], c["started"]) for day, state in by_day.items() if day < newest for c in state[2]}
+        for c in by_day[newest][2]:
+            match = next((m for m in mine if (m["kind"], m["code"], m["started"]) == (c["kind"], c["code"], c["started"])), None)
+            if match is None:
+                result.concerns.append({"action": "add", "person_uid": uid, "seq": next_seq, "kind": c["kind"], "code": c["code"],
+                                        **{k: c.get(k) for k in CONCERN_FIELDS}, "competition_uid": None, "nation_uid": None,
+                                        "started": c["started"], "as_of": result.live_date})
+                next_seq += 1
+                continue
+            mine.remove(match)
+            if any(match[k] != c.get(k) for k in CONCERN_FIELDS):
+                result.concerns.append({"action": "change", "person_uid": uid, "seq": match["seq"], **{k: c.get(k) for k in CONCERN_FIELDS},
+                                        "as_of": result.live_date})
+        for m in mine:  # in the archive, not in the game now: an open one the watcher saw and the game dropped goes
+            if m["ended"] is None and (m["kind"], m["code"], m["started"]) in seen:
+                result.concerns.append({"action": "remove", **m})
+
+
 def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan:
     """Add what plan() finds, in one transaction, and write down each added row and each filled fixture."""
     with engine.begin() as connection:
@@ -320,6 +400,35 @@ def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan
         for f in result.fills:  # table and column come from _plan_clubs, never from the data
             connection.execute(text(f"update {f['table']} set {f['column']} = :value where fm_uid = :fm_uid and {f['column']} is null"), f)
             log.append((f"{f['table']}.{f['column']}", [f["fm_uid"]]))
+        for f in result.feelings:
+            table, other = f["table"], FEELINGS[f["table"]]
+            key = [f["person_uid"], f[other], f["likes"]]
+            where = f"person_uid = :person_uid and {other} = :{other} and likes = :likes"
+            if f["action"] == "add":
+                connection.execute(text(f"insert into {table} (person_uid, {other}, likes, reason, level, as_of)"
+                                        f" values (:person_uid, :{other}, :likes, :reason, :level, :as_of)"), f)
+            elif f["action"] == "change":
+                old = connection.execute(text(f"select reason, level, as_of from {table} where {where}"), f).one()
+                connection.execute(text(f"update {table} set reason = :reason, level = :level, as_of = :as_of where {where}"), f)
+                key += [old.reason, old.level, _day(old.as_of)]
+            else:
+                connection.execute(text(f"delete from {table} where {where}"), f)
+                key += [f["reason"], f["level"], f["as_of"]]
+            log.append((f"{table} {f['action']}", key))
+        for c in result.concerns:
+            where = "person_uid = :person_uid and seq = :seq"
+            if c["action"] == "add":
+                connection.execute(text(f"insert into person_concerns ({', '.join(CONCERN_ROW)}) values ({', '.join(':' + k for k in CONCERN_ROW)})"), c)
+                key = [c["person_uid"], c["seq"]]
+            elif c["action"] == "change":
+                old = connection.execute(text(f"select {', '.join(CONCERN_FIELDS)}, as_of from person_concerns where {where}"), c).one()
+                connection.execute(text(f"update person_concerns set {', '.join(f'{k} = :{k}' for k in CONCERN_FIELDS)}, as_of = :as_of"
+                                        f" where {where}"), c)
+                key = [c["person_uid"], c["seq"], *[_day(v) if hasattr(v, "isoformat") else v for v in old]]
+            else:
+                connection.execute(text(f"delete from person_concerns where {where}"), c)
+                key = [c[k] for k in CONCERN_ROW]
+            log.append((f"person_concerns {c['action']}", key))
         if result.transfers:
             marks = ", ".join(f":{c}" for c in TRANSFER_COLUMNS)
             connection.execute(text(f"insert into transfers ({', '.join(TRANSFER_COLUMNS)}) values ({marks})"), result.transfers)
@@ -373,7 +482,16 @@ UNDO = {
     "teams.stadium_uid": "update teams set stadium_uid = null where fm_uid = :k0",
     "injuries recovered": "update injuries set current = 1, " + ", ".join(f"{c} = :k{i + 2}" for i, c in enumerate(INJURY_FIELDS + ("as_of",)))
                           + " where person_uid = :k0 and seq = :k1",
+    "person_concerns add": "delete from person_concerns where person_uid = :k0 and seq = :k1",
+    "person_concerns change": "update person_concerns set " + ", ".join(f"{c} = :k{i + 2}" for i, c in enumerate(CONCERN_FIELDS + ("as_of",)))
+                              + " where person_uid = :k0 and seq = :k1",
+    "person_concerns remove": f"insert into person_concerns ({', '.join(CONCERN_ROW)}) values ({', '.join(f':k{i}' for i in range(len(CONCERN_ROW)))})",
 }
+for _table, _other in FEELINGS.items():
+    _where = f"person_uid = :k0 and {_other} = :k1 and likes = :k2"
+    UNDO[f"{_table} add"] = f"delete from {_table} where {_where}"
+    UNDO[f"{_table} change"] = f"update {_table} set reason = :k3, level = :k4, as_of = :k5 where {_where}"
+    UNDO[f"{_table} remove"] = f"insert into {_table} (person_uid, {_other}, likes, reason, level, as_of) values (:k0, :k1, :k2, :k3, :k4, :k5)"
 
 
 def undo_last(engine: Engine) -> dict | None:
