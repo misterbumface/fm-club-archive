@@ -69,6 +69,7 @@ def _live(tmp_path, save=SAVE, game_date="2063-07-05"):
         side integer, minute integer, added_time integer, kind integer, primary key (home_uid, away_uid, match_date, branch, seq))""")
     c.execute("""create table match_players (home_uid integer, away_uid integer, match_date text, branch integer, side integer, seq integer,
         person_uid integer, stats_json text, seen_on text, primary key (home_uid, away_uid, match_date, branch, side, seq))""")
+    c.execute("create table person_status (person_uid integer, branch integer, status text, first_seen text, primary key (person_uid, branch, first_seen))")
     c.execute("""create table club_finances (club_uid integer, game_date text, branch integer, bank integer, transfer_budget integer,
         wage_budget integer, yearly_income integer, incomes_json text, primary key (club_uid, game_date, branch))""")
     c.execute("""create table contracts (person_uid integer, team_uid integer, job text, wage integer, branch integer, signed text,
@@ -144,7 +145,7 @@ def test_a_sync_is_written_down_and_taken_back_exactly(small_world, tmp_path):
     _with_saved_move(small_world)
     live = _live(tmp_path)
     before = _moves(small_world)
-    assert live_sync.apply(small_world, live, SAVE + ".fm").count == 2
+    assert live_sync.apply(small_world, live, SAVE + ".fm").count == 2 + 4  # and the four clubs' first statuses
     assert len(_moves(small_world)) == len(before) + 2
     assert live_sync.apply(small_world, live, SAVE + ".fm").count == 0  # nothing twice
     with small_world.connect() as c:
@@ -405,3 +406,31 @@ def test_a_goal_list_that_does_not_give_the_score_waits(small_world, tmp_path):
     with small_world.connect() as c:
         plan = live_sync.plan(c, live, SAVE + ".fm")
     assert plan.goals == [] and plan.goals_waiting == 1
+
+
+def test_statuses_follow_the_game_and_are_taken_back(small_world, tmp_path):
+    """A person takes the game's newest class up to the game's day; a club with money on the newest finance day is loaded,
+    one with a fixture in the year playing, the rest shells."""
+    _with_fixtures(small_world)
+    with small_world.begin() as c:
+        c.execute(text("insert into club_finances (club_uid, game_date, bank, transfer_budget, wage_budget, yearly_income) values"
+                       " (:c, :d, 1, 1, 1, 1)"), {"c": CHELSEA, "d": AS_OF.isoformat()})
+    live = _live(tmp_path)
+    c = sqlite3.connect(live)
+    c.executemany("insert into person_status values (?, 1, ?, ?)", [
+        (MYERS, "player", "2063-07-01"), (MYERS, "staff", "2063-07-04"), (MYERS, "history", "2063-07-09"),  # after the game's day
+        (2009999999, "filler", "2063-07-01")])  # not in the archive
+    c.commit(); c.close()
+    with small_world.connect() as c:
+        plan = live_sync.plan(c, live, SAVE + ".fm")
+        clubs = {r.fm_uid for r in c.execute(text("select fm_uid from clubs"))}
+    assert plan.person_statuses == [(MYERS, None, "staff")]
+    club = {u: new for u, _, new in plan.club_statuses}
+    assert club[CHELSEA] == "loaded" and club[LIVERPOOL] == "playing" and set(club) == clubs
+    live_sync.apply(small_world, live, SAVE + ".fm")
+    with small_world.connect() as c:
+        assert c.execute(text("select status from people where fm_uid = :u"), {"u": MYERS}).scalar() == "staff"
+    live_sync.undo_last(small_world)
+    with small_world.connect() as c:
+        assert c.execute(text("select count(*) from people where status is not null")).scalar() == 0
+        assert c.execute(text("select count(*) from clubs where status is not null")).scalar() == 0

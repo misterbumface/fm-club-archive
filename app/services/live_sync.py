@@ -52,6 +52,11 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    players for teams short of men and reuses their numbers, and the importer keeps those numbers too (15,448 goals
    and 150,696 line-up rows of 2064 on 15 Dec 2026). A watcher line with no number is an empty slot (never played);
    the importer writes none, so it is left out and the other lines keep their slot numbers.
+8. statuses. Not every person or club is a full object in the game. people.status is the class of the person's object
+   in the game, as the watcher reads it each game day (person_status_live.py; named on 15 Dec 2026 from people the
+   owner looked up: Jon Nolan, Soon-Min Park, Therry Rouyard, Curtis Bonser, Joe Best). clubs.status is what the game
+   keeps for the club: "loaded" with money on the newest finance day, "playing" with a fixture in the year to the
+   game's day, else "shell". Both are labels only: nothing else changes with them.
 """
 
 from __future__ import annotations
@@ -60,7 +65,7 @@ import json
 import sqlite3
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from sqlalchemy import text
@@ -112,13 +117,16 @@ class Plan:
     goals: list[dict] = field(default_factory=list)  # goals rows to add
     goals_waiting: int = 0  # new matches whose goal list does not give their score
     match_players: list[dict] = field(default_factory=list)  # match_players rows to add
+    person_statuses: list[tuple] = field(default_factory=list)  # (uid, old, new)
+    club_statuses: list[tuple] = field(default_factory=list)  # (uid, old, new)
     problem: str | None = None  # why nothing can be synced
 
     @property
     def count(self) -> int:
         return (len(self.transfers) + len(self.scores) + len(self.team_stats) + len(self.injuries) + len(self.recovered)
                 + len(self.clubs) + len(self.teams) + len(self.fills) + len(self.feelings) + len(self.concerns)
-                + len(self.finances) + len(self.incomes) + len(self.goals) + len(self.match_players))
+                + len(self.finances) + len(self.incomes) + len(self.goals) + len(self.match_players)
+                + len(self.person_statuses) + len(self.club_statuses))
 
     def counts(self) -> dict:
         return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
@@ -128,7 +136,8 @@ class Plan:
                 **{f"feelings {a}": sum(f["action"] == a for f in self.feelings) for a in ("add", "change", "remove")},
                 **{f"concerns {a}": sum(c["action"] == a for c in self.concerns) for a in ("add", "change", "remove")},
                 "finance days": len(self.finances), "income lines": len(self.incomes), "goals": len(self.goals),
-                "goal lists waiting": self.goals_waiting, "match players": len(self.match_players)}
+                "goal lists waiting": self.goals_waiting, "match players": len(self.match_players),
+                "person statuses": len(self.person_statuses), "club statuses": len(self.club_statuses)}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -185,6 +194,7 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
         _plan_social(connection, live, newest["branch"], result)
         _plan_finances(connection, live, newest["branch"], result)
         _plan_match_details(connection, live, newest["branch"], result)
+        _plan_statuses(connection, live, newest["branch"], result)
     return result
 
 
@@ -501,6 +511,33 @@ def _plan_match_details(connection: Connection, live: sqlite3.Connection, branch
                     "start_position": start, "end_position": end, "as_of": result.live_date})
 
 
+PERSON_STATUSES = ("player", "player_staff", "filler", "staff", "referee", "journalist", "agent", "history", "other")
+CLUB_STATUSES = ("loaded", "playing", "shell")
+
+
+def _plan_statuses(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    if live.execute("select 1 from sqlite_master where name = 'person_status'").fetchone():
+        game = dict(live.execute("select person_uid, status from person_status m where branch = ? and first_seen = (select max(first_seen)"
+                                 " from person_status where person_uid = m.person_uid and branch = ? and first_seen <= ?)",
+                                 (branch, branch, result.live_date)))
+        for uid, old in connection.execute(text("select fm_uid, status from people")):
+            new = game.get(uid)
+            if new is not None and new != old:
+                result.person_statuses.append((uid, old, new))
+    newest_money = connection.execute(text("select max(game_date) from club_finances")).scalar()
+    newest_money = max(filter(None, [str(newest_money)[:10] if newest_money else None, *(f["game_date"] for f in result.finances)]), default=None)
+    loaded = {r[0] for r in connection.execute(text("select club_uid from club_finances where game_date = :d"), {"d": newest_money})}
+    loaded |= {f["club_uid"] for f in result.finances if f["game_date"] == newest_money}
+    year_ago = (date.fromisoformat(result.live_date) - timedelta(days=365)).isoformat()
+    playing = {r[0] for r in connection.execute(text(
+        "select distinct t.club_uid from fixtures f join teams t on t.fm_uid in (f.home_uid, f.away_uid)"
+        " where f.date > :a and f.date <= :d and t.club_uid is not null"), {"a": year_ago, "d": result.live_date})}
+    for uid, old in connection.execute(text("select fm_uid, status from clubs")):
+        new = "loaded" if uid in loaded else "playing" if uid in playing else "shell"
+        if new != old:
+            result.club_statuses.append((uid, old, new))
+
+
 def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan:
     """Add what plan() finds, in one transaction, and write down each added row and each filled fixture."""
     with engine.begin() as connection:
@@ -570,6 +607,11 @@ def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan
             connection.execute(text(f"insert into match_players ({', '.join(columns)}) values ({', '.join(':' + c for c in columns)})"),
                                result.match_players)
             log += [("match_players", [r["fixture_id"], r["side"], r["seq"]]) for r in result.match_players]
+        for table, changes in (("people", result.person_statuses), ("clubs", result.club_statuses)):
+            if changes:
+                connection.execute(text(f"update {table} set status = :new where fm_uid = :uid"),
+                                   [{"uid": u, "new": new} for u, _, new in changes])
+                log += [(f"{table} status", [u, old]) for u, old, _ in changes]
         if result.transfers:
             marks = ", ".join(f":{c}" for c in TRANSFER_COLUMNS)
             connection.execute(text(f"insert into transfers ({', '.join(TRANSFER_COLUMNS)}) values ({marks})"), result.transfers)
@@ -628,6 +670,8 @@ UNDO = {
                               + " where person_uid = :k0 and seq = :k1",
     "person_concerns remove": f"insert into person_concerns ({', '.join(CONCERN_ROW)}) values ({', '.join(f':k{i}' for i in range(len(CONCERN_ROW)))})",
 }
+UNDO["people status"] = "update people set status = :k1 where fm_uid = :k0"
+UNDO["clubs status"] = "update clubs set status = :k1 where fm_uid = :k0"
 UNDO["goals"] = "delete from goals where fixture_id = :k0 and seq = :k1"
 UNDO["match_players"] = "delete from match_players where fixture_id = :k0 and side = :k1 and seq = :k2"
 UNDO["club_finances"] = "delete from club_finances where club_uid = :k0 and game_date = :k1"

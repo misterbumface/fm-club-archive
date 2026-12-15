@@ -59,6 +59,9 @@ class WorldClub(db.Model):
     nation_uid: Mapped[int | None] = mapped_column(Integer, index=True)  # the club's own country (Cardiff: Wales)
     league_nation_uid: Mapped[int | None] = mapped_column(Integer)  # the country whose leagues it plays in (Cardiff: England)
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    # How much of it the game runs (live_sync.CLUB_STATUSES): "loaded" (money, squad, contracts: about 1,400),
+    # "playing" (fixtures in the last year, no money kept) or "shell" (a name: unloaded leagues, defunct, All Stars).
+    status: Mapped[str | None] = mapped_column(String(10), index=True)
 
 
 class WorldNation(db.Model):
@@ -125,6 +128,10 @@ class WorldPerson(db.Model):
     staff_wage: Mapped[int | None] = mapped_column(Integer)  # pounds a week, exact (the game rounds it on screen)
     staff_contract_ends: Mapped[date | None] = mapped_column(Date)
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    # The person's standing in the game, from the class of its person object (live_sync.PERSON_STATUSES): player,
+    # player_staff, filler (squad fillers the game makes and reuses), staff (coaches, scouts, board, retired players),
+    # referee, journalist, agent, or history (no longer in the game; kept so old records have a name). Null: never read.
+    status: Mapped[str | None] = mapped_column(String(20), index=True)
 
 
 class WorldClubRelation(db.Model):
