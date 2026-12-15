@@ -79,7 +79,8 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    preferred moves, height or weight changed since his newest snapshot (the importer reads about 47,000 players a save;
    32,697 had none of 2064). Values are converted as the importer does (fm_save.display_value: 1-100 to 1-20; the export
    on the save's day agrees with the save's snapshots for 98.4% of players whole, every miss a reading from before that
-   day). The game's caps and Controversy are not in the export: they are carried from the newest snapshot.
+   day). Controversy is read from 15 Dec 2026 (person-241; equal to the save for 47,139 players); before that, and the
+   game's caps (not in the export), it is carried from the newest snapshot.
    A snapshot belongs to a save: each sync day has its own saves row ("Sync from game 2064-11-25"), so the archive's
    today (max saves.game_date) follows the game. The sync's own starting point, the imports' check before taking back,
    stay on the imported saves (IMPORTS).
@@ -702,12 +703,15 @@ def _snapshot(v: dict) -> dict:
     bits = int(v["traits"] or 0)
     moves = None if bin(bits).count("1") > fm_save.MAX_PREFERRED_MOVES else \
         [name for number, name in enumerate(fm_save.PREFERRED_MOVES) if name and bits >> number & 1]
-    return {"height_cm": int(v["height_cm"]), "weight_kg": int(v["weight_kg"]),
-            "attributes": {name: show(int(v[c])) for name, c in SNAPSHOT_ATTRIBUTES.items()},
-            "positions": dict(zip(fm_save.POSITION_CODES, (int(v[c]) for c in EXPORT_POSITIONS))),
-            "left_foot": show(int(v["left_foot"])), "right_foot": show(int(v["right_foot"])),
-            "traits": {**{name: int(v[c]) for name, c in PERSON_TRAITS.items()}, **{name: show(int(v[c])) for name, c in HIDDEN_ATTRIBUTES.items()}},
-            "preferred_moves": moves}
+    snapshot = {"height_cm": int(v["height_cm"]), "weight_kg": int(v["weight_kg"]),
+                "attributes": {name: show(int(v[c])) for name, c in SNAPSHOT_ATTRIBUTES.items()},
+                "positions": dict(zip(fm_save.POSITION_CODES, (int(v[c]) for c in EXPORT_POSITIONS))),
+                "left_foot": show(int(v["left_foot"])), "right_foot": show(int(v["right_foot"])),
+                "traits": {**{name: int(v[c]) for name, c in PERSON_TRAITS.items()}, **{name: show(int(v[c])) for name, c in HIDDEN_ATTRIBUTES.items()}},
+                "preferred_moves": moves}
+    if 1 <= int(v.get("controversy") or 0) <= 20:  # u8 at person-241, read from 15 Dec 2026 (rows before have none)
+        snapshot["traits"]["Controversy"] = int(v["controversy"])
+    return snapshot
 
 
 def _plan_player_values(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
@@ -762,10 +766,11 @@ def _plan_player_values(connection: Connection, live: sqlite3.Connection, branch
                     for k in SNAPSHOT_COLUMNS}
             mine = {k: snap[k] for k in SNAPSHOT_COMPARED}
             theirs = {k: seen[k] for k in SNAPSHOT_COMPARED}
-            theirs["traits"] = {k: x for k, x in (theirs["traits"] or {}).items() if k != "Controversy"}
+            if "Controversy" not in snap["traits"]:  # rows read before 15 Dec 2026 have none
+                theirs["traits"] = {k: x for k, x in (theirs["traits"] or {}).items() if k != "Controversy"}
             if mine == theirs:
                 continue
-            if "Controversy" in (seen["traits"] or {}):
+            if "Controversy" not in snap["traits"] and "Controversy" in (seen["traits"] or {}):
                 snap["traits"]["Controversy"] = seen["traits"]["Controversy"]
             snap.update({k: seen[k] for k in ("caps", "international_goals", "u21_caps", "u21_goals")})
         else:

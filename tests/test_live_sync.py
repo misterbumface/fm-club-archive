@@ -596,3 +596,9 @@ def test_a_released_player_has_no_team_and_a_loan_shows_the_loan_club(small_worl
     c.commit(); c.close()
     with small_world.connect() as c:
         assert live_sync.plan(c, live, SAVE + ".fm").player_updates[0]["team_uid"] is None
+
+
+def test_controversy_comes_from_the_game_once_read_and_is_carried_before():
+    row = _values_row()
+    assert "Controversy" not in live_sync._snapshot(row)["traits"]  # rows read before 15 Dec 2026
+    assert live_sync._snapshot(row | {"controversy": "9"})["traits"]["Controversy"] == 9
