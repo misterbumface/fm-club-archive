@@ -22,6 +22,12 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    (same name and date) is one the player has got over: that row stops being current and takes the real time out; its
    old values are written down for taking back. An older injury the archive lacks for a player who has a history waits
    for review (the archive's history and the watcher's disagree there, as for Julián Rojas).
+4. clubs and teams (round 18's step 5). The game holds 25,053 teams the archive lacks, but on 15 Dec 2026 only 30 of
+   them took part in anything (Nigerian league clubs, a university side); the rest are dormant: defunct clubs, "(EXT)"
+   copies, all-star sides. So the sync adds a team (and its club) only once the watcher's data uses it: a contract, a
+   move or a result. It also fills what the archive left empty: a team's reputation (1,601 first teams had none) and
+   stadium (only stadiums the archive has), a club's nations. Differences are held for review: a team's club, a
+   changed reputation, age limit or stadium.
 """
 
 from __future__ import annotations
@@ -71,16 +77,22 @@ class Plan:
     injuries: list[dict] = field(default_factory=list)  # injuries rows to add
     recovered: list[dict] = field(default_factory=list)  # {"person_uid", "seq", new values, "old": old values}
     injuries_waiting: int = 0  # older injuries the archive lacks for a player with a history: for review
+    clubs: list[dict] = field(default_factory=list)  # clubs rows to add
+    teams: list[dict] = field(default_factory=list)  # teams rows to add
+    fills: list[dict] = field(default_factory=list)  # {"table", "fm_uid", "column", "value"}: an empty field filled
+    differences: int = 0  # club and team fields that differ: held for review
     problem: str | None = None  # why nothing can be synced
 
     @property
     def count(self) -> int:
-        return len(self.transfers) + len(self.scores) + len(self.team_stats) + len(self.injuries) + len(self.recovered)
+        return (len(self.transfers) + len(self.scores) + len(self.team_stats) + len(self.injuries) + len(self.recovered)
+                + len(self.clubs) + len(self.teams) + len(self.fills))
 
     def counts(self) -> dict:
         return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
                 "team stats": len(self.team_stats), "matches waiting": self.matches_waiting, "injuries": len(self.injuries),
-                "recovered": len(self.recovered), "injuries waiting": self.injuries_waiting}
+                "recovered": len(self.recovered), "injuries waiting": self.injuries_waiting, "clubs": len(self.clubs),
+                "teams": len(self.teams), "filled": len(self.fills), "differences": self.differences}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -130,6 +142,7 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
             return result
         if result.live_date <= result.since:
             return result
+        _plan_clubs(connection, live, newest["branch"], result)
         _plan_transfers(connection, live, newest["branch"], result)
         _plan_matches(connection, live, newest["branch"], result)
         _plan_injuries(connection, live, newest["branch"], result)
@@ -160,7 +173,7 @@ def _plan_transfers(connection: Connection, live: sqlite3.Connection, branch: in
         " fee, fee_with_add_ons from transfers where branch = ? and date >= ? and kind <= ? order by date, person_uid",
         (branch, result.since, CLUB_KINDS))]
     people = _known(connection, "people", {r["person_uid"] for r in rows})
-    teams = _known(connection, "teams", {r[k] for r in rows for k in ("from_uid", "to_uid", "squad_uid") if r[k]})
+    teams = _known(connection, "teams", {r[k] for r in rows for k in ("from_uid", "to_uid", "squad_uid") if r[k]}) | {t["fm_uid"] for t in result.teams}
     for row in rows:
         if row["person_uid"] not in people or any(row[k] and row[k] not in teams for k in ("from_uid", "to_uid")):
             result.transfers_waiting += 1
@@ -171,6 +184,48 @@ def _plan_transfers(connection: Connection, live: sqlite3.Connection, branch: in
                                         " and from_uid = :from_uid and to_uid = :to_uid"), row).first()
         if there is None:
             result.transfers.append(row)
+
+
+def _plan_clubs(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
+    """Clubs and teams the game holds today (last seen on the watcher's newest day: stale copies left in memory are not)."""
+    clubs = {r["club_uid"]: r for r in live.execute("select * from clubs where branch = ? and last_seen = ?", (branch, result.live_date))}
+    teams = {r["team_uid"]: r for r in live.execute("select * from teams where branch = ? and last_seen = ?", (branch, result.live_date))}
+    have_clubs = {r.fm_uid: r for r in connection.execute(text("select fm_uid, nation_uid, league_nation_uid from clubs"))}
+    have_teams = {r.fm_uid: r for r in connection.execute(text("select fm_uid, club_uid, nation_uid, age_limit, reputation, stadium_uid from teams"))}
+    stadiums = {uid for (uid,) in connection.execute(text("select fm_uid from stadiums"))}
+    used = set()  # teams the watcher's data refers to: only those may join the archive
+    for query in ("select team_uid from contracts where branch = ? and last_seen = ?",
+                  "select from_uid from transfers where branch = ? and seen_on <= ?", "select to_uid from transfers where branch = ? and seen_on <= ?",
+                  "select home_uid from results where branch = ? and seen_on <= ?", "select away_uid from results where branch = ? and seen_on <= ?"):
+        used.update(uid for (uid,) in live.execute(query, (branch, result.live_date)))
+    teams = {uid: t for uid, t in teams.items() if uid in used or uid in have_teams}
+    with_teams = {t["club_uid"] for uid, t in teams.items() if uid not in have_teams}  # not the clubs of held club links
+    for uid, c in clubs.items():
+        if uid in have_clubs:
+            for column in ("nation_uid", "league_nation_uid"):
+                if getattr(have_clubs[uid], column) is None and c[column] is not None:
+                    result.fills.append({"table": "clubs", "fm_uid": uid, "column": column, "value": c[column]})
+        elif c["name"] and uid in with_teams:
+            result.clubs.append({"fm_uid": uid, "name": c["name"], "short_name": c["short_name"] or c["name"], "nation_uid": c["nation_uid"],
+                                 "league_nation_uid": c["league_nation_uid"], "as_of": result.live_date})
+    known_clubs = set(have_clubs) | {c["fm_uid"] for c in result.clubs}
+    for uid, t in teams.items():
+        stadium = t["stadium_uid"] if t["stadium_uid"] in stadiums else None
+        if uid in have_teams:
+            have = have_teams[uid]
+            if have.reputation is None and t["reputation"] is not None:
+                result.fills.append({"table": "teams", "fm_uid": uid, "column": "reputation", "value": t["reputation"]})
+            elif have.reputation is not None and t["reputation"] is not None and have.reputation != t["reputation"]:
+                result.differences += 1
+            if have.stadium_uid is None and stadium is not None:
+                result.fills.append({"table": "teams", "fm_uid": uid, "column": "stadium_uid", "value": stadium})
+            elif have.stadium_uid is not None and stadium is not None and have.stadium_uid != stadium:
+                result.differences += 1
+            result.differences += sum(have_v is not None and v is not None and have_v != v for have_v, v in (
+                (have.club_uid, t["club_uid"]), (have.nation_uid, t["nation_uid"]), (have.age_limit, t["age_limit"])))
+        elif t["name"] and t["club_uid"] in known_clubs and t["nation_uid"] is None:
+            result.teams.append({"fm_uid": uid, "club_uid": t["club_uid"], "nation_uid": None, "name": t["name"], "age_limit": t["age_limit"],
+                                 "reputation": t["reputation"], "stadium_uid": stadium, "as_of": result.live_date})
 
 
 def _plan_matches(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
@@ -199,7 +254,7 @@ def _plan_matches(connection: Connection, live: sqlite3.Connection, branch: int,
 
 def _plan_injuries(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
     people = {uid for (uid,) in connection.execute(text("select fm_uid from people"))}
-    teams = {uid for (uid,) in connection.execute(text("select fm_uid from teams"))}
+    teams = {uid for (uid,) in connection.execute(text("select fm_uid from teams"))} | {t["fm_uid"] for t in result.teams}
     number_to_team = {n: uid for uid, n in live.execute("select team_uid, number from teams where branch = ? order by last_seen", (branch,))}
     past: dict[int, Counter] = defaultdict(Counter)
     current: dict[int, list] = defaultdict(list)
@@ -253,6 +308,17 @@ def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan
         if result.problem or not result.count:
             return result
         log = []
+        if result.clubs:
+            columns = ("fm_uid", "name", "short_name", "nation_uid", "league_nation_uid", "as_of")
+            connection.execute(text(f"insert into clubs ({', '.join(columns)}) values ({', '.join(':' + c for c in columns)})"), result.clubs)
+            log += [("clubs", [r["fm_uid"]]) for r in result.clubs]
+        if result.teams:
+            columns = ("fm_uid", "club_uid", "nation_uid", "name", "age_limit", "reputation", "stadium_uid", "as_of")
+            connection.execute(text(f"insert into teams ({', '.join(columns)}) values ({', '.join(':' + c for c in columns)})"), result.teams)
+            log += [("teams", [r["fm_uid"]]) for r in result.teams]
+        for f in result.fills:  # table and column come from _plan_clubs, never from the data
+            connection.execute(text(f"update {f['table']} set {f['column']} = :value where fm_uid = :fm_uid and {f['column']} is null"), f)
+            log.append((f"{f['table']}.{f['column']}", [f["fm_uid"]]))
         if result.transfers:
             marks = ", ".join(f":{c}" for c in TRANSFER_COLUMNS)
             connection.execute(text(f"insert into transfers ({', '.join(TRANSFER_COLUMNS)}) values ({marks})"), result.transfers)
@@ -298,6 +364,12 @@ UNDO = {
     "fixtures": "update fixtures set " + ", ".join(f"{c} = null" for c in SCORE) + " where id = :k0",
     "match_teams": "delete from match_teams where fixture_id = :k0 and side = :k1",
     "injuries": "delete from injuries where person_uid = :k0 and seq = :k1",
+    "clubs": "delete from clubs where fm_uid = :k0",
+    "teams": "delete from teams where fm_uid = :k0",
+    "clubs.nation_uid": "update clubs set nation_uid = null where fm_uid = :k0",
+    "clubs.league_nation_uid": "update clubs set league_nation_uid = null where fm_uid = :k0",
+    "teams.reputation": "update teams set reputation = null where fm_uid = :k0",
+    "teams.stadium_uid": "update teams set stadium_uid = null where fm_uid = :k0",
     "injuries recovered": "update injuries set current = 1, " + ", ".join(f"{c} = :k{i + 2}" for i, c in enumerate(INJURY_FIELDS + ("as_of",)))
                           + " where person_uid = :k0 and seq = :k1",
 }
@@ -312,7 +384,7 @@ def undo_last(engine: Engine) -> dict | None:
         imported = connection.execute(text("select max(imported_at) from saves")).scalar()
         if str(imported) != last["counts"].get("newest import"):
             raise ValueError("A save was imported after that sync: its rows may be the save's own now, so it stays.")
-        for table, key in connection.execute(text("select table_name, row_key from live_sync_rows where sync_id = :s"),
+        for table, key in connection.execute(text("select table_name, row_key from live_sync_rows where sync_id = :s order by rowid desc"),
                                              {"s": last["id"]}).all():
             connection.execute(text(UNDO[table]), {f"k{i}": v for i, v in enumerate(json.loads(key))})
         connection.execute(text("delete from live_sync_rows where sync_id = :s"), {"s": last["id"]})

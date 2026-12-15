@@ -11,7 +11,7 @@ from sqlalchemy import text
 from app.extensions import db
 from app.models import world
 from app.services import live_sync
-from tests.test_world_pages import ARSENAL, AS_OF, CHELSEA, LIVERPOOL, MYERS, app, small_world  # noqa: F401
+from tests.test_world_pages import ARSENAL, AS_OF, CHELSEA, ENGLAND, LIVERPOOL, MYERS, app, small_world  # noqa: F401
 
 SAVE = "main"
 UNKNOWN_TEAM = 999_999
@@ -61,6 +61,10 @@ def _live(tmp_path, save=SAVE, game_date="2063-07-05"):
           primary key (team_uid, branch, first_seen));
     """)
     c.execute("insert into teams (team_uid, branch, number, last_seen) values (?, 1, 7, '2063-07-05')", (CHELSEA,))
+    c.execute("""create table clubs (club_uid integer, branch integer, name text, short_name text, nation_uid integer,
+        league_nation_uid integer, first_seen text, last_seen text, primary key (club_uid, branch, first_seen))""")
+    c.execute("""create table contracts (person_uid integer, team_uid integer, job text, wage integer, branch integer, signed text,
+        joined text, expires text, linked integer, first_seen text, last_seen text)""")
     c.commit(); c.close()
     return path
 
@@ -208,3 +212,51 @@ def test_injuries_fill_missing_histories_and_heal_the_current_ones(small_world, 
     assert _injuries(small_world, NEWCOMER) == [(0, "broken leg", 40, "Major", "In match", "Impact from player", "Specialist", None, 0)]
     live_sync.undo_last(small_world)
     assert _injuries(small_world, MYERS) == before and _injuries(small_world, NEWCOMER) == []
+
+
+NEW_CLUB, STALE_CLUB, DORMANT = 3_000_001, 3_000_002, 3_000_003
+
+
+def _with_clubs(small_world, live):
+    """A club the archive lacks with its team; a stale copy (not seen on the newest day); Chelsea's reputation is empty in
+    the archive and Liverpool's differs; Arsenal's club has no nation."""
+    with small_world.begin() as c:
+        c.execute(text("update teams set reputation = null where fm_uid = :u"), {"u": CHELSEA})
+        c.execute(text("update teams set reputation = 5000 where fm_uid = :u"), {"u": LIVERPOOL})
+    c = sqlite3.connect(live)
+    c.executemany("insert into clubs values (?, 1, ?, ?, ?, ?, '2063-07-01', ?)", [
+        (NEW_CLUB, "Yerevan United", "Yerevan Utd", ENGLAND, ENGLAND, "2063-07-05"),
+        (STALE_CLUB, "Gone FC", "Gone", None, None, "2063-07-02"),
+        (ARSENAL, "Arsenal", "Arsenal", ENGLAND, ENGLAND, "2063-07-05")])
+    c.execute("insert into contracts (person_uid, team_uid, branch, last_seen) values (?, ?, 1, '2063-07-05')", (MYERS, NEW_CLUB))
+    c.executemany("insert into teams (team_uid, branch, club_uid, number, name, age_limit, reputation, stadium_uid, last_seen)"
+                  " values (?, 1, ?, ?, ?, ?, ?, ?, ?)", [
+        (NEW_CLUB, NEW_CLUB, 50, "Yerevan United", None, 1200, 424242, "2063-07-05"),
+        (STALE_CLUB, STALE_CLUB, 51, "Gone FC", None, 900, None, "2063-07-02"),
+        (DORMANT, NEW_CLUB, 52, "Yerevan United (EXT)", None, 5000, None, "2063-07-05"),  # nobody plays for it: stays out
+        (CHELSEA + 0, CHELSEA, 7, "Chelsea", None, 9000, None, "2063-07-05"),
+        (LIVERPOOL, LIVERPOOL, 8, "Liverpool", None, 8800, None, "2063-07-05")])
+    c.commit(); c.close()
+
+
+def test_clubs_the_archive_lacks_are_added_and_blanks_filled_differences_held(small_world, tmp_path):
+    live = _live(tmp_path)
+    _with_clubs(small_world, live)
+    with small_world.connect() as c:
+        plan = live_sync.plan(c, live, SAVE + ".fm")
+        arsenal_nation = c.execute(text("select nation_uid from clubs where fm_uid = :u"), {"u": ARSENAL}).scalar()
+    assert [x["fm_uid"] for x in plan.clubs] == [NEW_CLUB] and [x["fm_uid"] for x in plan.teams] == [NEW_CLUB]
+    assert plan.teams[0]["stadium_uid"] is None  # a stadium the archive does not have
+    fills = {(f["table"], f["fm_uid"], f["column"]): f["value"] for f in plan.fills}
+    assert fills[("teams", CHELSEA, "reputation")] == 9000 and ("teams", LIVERPOOL, "reputation") not in fills
+    assert (("clubs", ARSENAL, "nation_uid") in fills) == (arsenal_nation is None)
+    assert plan.differences >= 1  # Liverpool's reputation
+    live_sync.apply(small_world, live, SAVE + ".fm")
+    with small_world.connect() as c:
+        assert c.execute(text("select name from clubs where fm_uid = :u"), {"u": NEW_CLUB}).scalar() == "Yerevan United"
+        assert c.execute(text("select reputation from teams where fm_uid = :u"), {"u": CHELSEA}).scalar() == 9000
+        assert c.execute(text("select reputation from teams where fm_uid = :u"), {"u": LIVERPOOL}).scalar() == 5000
+    live_sync.undo_last(small_world)
+    with small_world.connect() as c:
+        assert c.execute(text("select count(*) from clubs where fm_uid = :u"), {"u": NEW_CLUB}).scalar() == 0
+        assert c.execute(text("select reputation from teams where fm_uid = :u"), {"u": CHELSEA}).scalar() is None
