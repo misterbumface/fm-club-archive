@@ -86,8 +86,21 @@ def index():
         cloudflare_token_configured=bool(stored_key(site_publish.TOKEN_KEY)), publish_hostname=site_publish.setting(site_publish.HOSTNAME_SETTING) or "",
         publish_account=site_publish.setting(site_publish.ACCOUNT_SETTING) or "", publish_workers=site_publish.export_workers(),
         publish_worker_choices=site_publish.EXPORT_WORKER_CHOICES, last_publish=site_publish.last_publish(),
-        job=save_jobs.job(),
+        job=save_jobs.job(), **_live_panel(archive),
     )
+
+
+def _live_panel(archive) -> dict:
+    """Sync from game: what the watcher has that the archive lacks (app/services/live_sync.py)."""
+    from app.models import world as world_models
+    from app.services import live_sync
+
+    try:
+        with db.engines[world_models.BIND].connect() as connection:
+            return {"live": live_sync.plan(connection, live_sync.live_path(archive.matchlab_dir), archive.save_file),
+                    "live_last": live_sync.last_sync(connection)}
+    except Exception as exc:  # the panel must never take the settings page down
+        return {"live": live_sync.Plan(problem=f"The live data could not be read: {exc}"), "live_last": None}
 
 
 @settings_bp.post("/papers-model")
@@ -215,6 +228,33 @@ def archive_settings():
                                    save_file=form["save_file"] or None, face_folder=form["face_folder"]), ARCHIVE_DIR)
     flash("Archive settings saved. They take effect when the archive restarts.", "success")
     return redirect(url_for("settings.index", restart=1))
+
+
+@settings_bp.route("/live-sync", methods=["POST"])
+def live_sync_now():
+    """Add the watcher's newer data to the archive, or take the last sync back."""
+    from config import ARCHIVE_DIR, read_archive_settings
+
+    from app.models import world as world_models
+    from app.services import live_sync
+
+    engine = db.engines[world_models.BIND]
+    if request.form.get("undo"):
+        try:
+            last = live_sync.undo_last(engine)
+        except ValueError as exc:
+            flash(str(exc), "error")
+        else:
+            flash(f"Sync of {last['synced_at'][:16].replace('T', ' ')} taken back." if last else "No sync to take back.", "success")
+        return redirect(url_for("settings.index", _anchor="live-sync"))
+    archive = read_archive_settings(ARCHIVE_DIR)
+    result = live_sync.apply(engine, live_sync.live_path(archive.matchlab_dir), archive.save_file)
+    if result.problem:
+        flash(result.problem, "error")
+    else:
+        flash(f"Synced to {result.live_date}: {result.count} new transfer{'s' if result.count != 1 else ''}"
+              + (f"; {result.transfers_waiting} wait for their player or team." if result.transfers_waiting else "."), "success")
+    return redirect(url_for("settings.index", _anchor="live-sync"))
 
 
 @settings_bp.route("/keys", methods=["POST"])

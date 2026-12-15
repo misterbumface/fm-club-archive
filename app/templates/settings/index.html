@@ -272,6 +272,25 @@
             <button type="submit" class="btn btn-primary">Save</button></footer>
     </form>
     <form id="backup-form" method="post" action="{{ url_for('settings.backup') }}" hidden></form>
+
+    <form method="post" action="{{ url_for('settings.live_sync_now') }}" class="settings-panel" id="live-sync">
+        <h2>Sync from game <small>the watcher reads the running game each day; this adds what it read to the archive</small></h2>
+        {% if live.problem %}
+        <p class="settings-hint">{{ live.problem }}</p>
+        {% else %}
+        <p>The newest save is of {{ live.since }}; the watcher has read up to {{ live.live_date }}.</p>
+        <ul class="settings-hint">
+            <li>{{ live.count }} new transfer{{ '' if live.count == 1 else 's' }} to add{% if live.transfers %}, {{ live.transfers[0].date }} to {{ live.transfers[-1].date }}{% endif %}</li>
+            {% if live.transfers_waiting %}<li>{{ live.transfers_waiting }} wait: their player or team is not in the archive yet</li>{% endif %}
+        </ul>
+        <p class="settings-hint">A sync only adds rows; it never changes or removes one. The last sync can be taken back.</p>
+        {% endif %}
+        {% if live_last %}<p class="settings-hint">Last sync {{ live_last.synced_at[:16].replace('T', ' ') }}, up to {{ live_last.live_date }}:
+            {{ live_last.counts.get('transfers', 0) }} transfers.</p>{% endif %}
+        <footer class="settings-actions">
+            {% if live_last %}<button type="submit" name="undo" value="1" class="btn">Take back the last sync</button>{% else %}<div></div>{% endif %}
+            <button type="submit" class="btn btn-primary" {{ 'disabled' if live.problem or not live.count }}>Sync from game</button></footer>
+    </form>
     </div>
 </div>
 
