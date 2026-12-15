@@ -293,10 +293,10 @@
             <li>Contracts: {{ '{:,}'.format(lc['contracts added']) }} the game holds and the archive lacks; {{ '{:,}'.format(lc['contracts kept current']) }} still running (dates filled in). Deals that ended stop being current.</li>
             <li>Moods: {{ '{:,}'.format(lc['moods changed']) }} brought up to the game's day, {{ lc['moods added'] }} new. Players get morale, happiness and fitness; staff only happiness (the game's fitness figures for staff are placeholders).</li>
         </ul>
-        <p class="settings-hint">A sync only adds rows and fills empty scores; it never overwrites or removes anything. The last sync can be taken back.</p>
+        <p class="settings-hint">A sync brings the archive to the game's day: it adds what is missing, fills empty fields, marks healed injuries and ended concerns, and updates moods and statuses. Anything awaiting review stays out. Every change is written down, so the last sync can be taken back whole.</p>
         {% endif %}
         {% if live_last %}<p class="settings-hint">Last sync {{ live_last.synced_at[:16].replace('T', ' ') }}, up to {{ live_last.live_date }}:
-            {{ live_last.counts.get('transfers', 0) }} transfers, {{ live_last.counts.get('scores', 0) }} scores, {{ live_last.counts.get('team stats', 0) }} team stat lines, {{ live_last.counts.get('injuries', 0) }} injuries, {{ live_last.counts.get('recovered', 0) }} recovered, {{ live_last.counts.get('clubs', 0) }} clubs, {{ live_last.counts.get('teams', 0) }} teams, {{ live_last.counts.get('filled', 0) }} filled.</p>{% endif %}
+            {% set done = [] %}{% for name, n in live_last.counts.items() if n and 'waiting' not in name and name != 'differences' and name != 'newest import' %}{% set _ = done.append('{:,} {}'.format(n, name)) %}{% endfor %}{{ done|join(', ') if done else 'nothing new' }}.</p>{% endif %}
         <footer class="settings-actions">
             {% if live_last %}<button type="submit" name="undo" value="1" class="btn">Take back the last sync</button>{% else %}<div></div>{% endif %}
             <button type="submit" class="btn btn-primary" {{ 'disabled' if live.reading or live.problem or not live.count }}>Sync from game</button></footer>

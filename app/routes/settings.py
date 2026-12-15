@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, url_for
 
 from app.extensions import db
@@ -52,14 +55,16 @@ def index():
 
     archive = read_archive_settings(ARCHIVE_DIR)
     saves = sorted((path.name for path in archive.games_dir.glob("*.fm")), key=str.casefold) if archive.games_dir.is_dir() else []
-    dt_selected = picture_makers.draw_things_selected()
     from app.services.article_pictures import drawing_online
 
-    dt_online = bool(dt_selected) or drawing_online()  # gRPC does not name the selected model: ask whether it answers
+    found = _ask_servers({"dt_selected": (picture_makers.draw_things_selected, None), "dt_answers": (drawing_online, False),
+                          "models": (model_options, None), "invoke": (picture_makers.invoke_models, {"create": [], "edit": []})})
+    dt_selected = found["dt_selected"]
+    dt_online = bool(dt_selected) or found["dt_answers"]  # gRPC does not name the selected model: ask whether it answers
     return render_template(
         "settings/index.html",
         selected_model=get_deepseek_model(),
-        model_options=model_options(), ollama_url=OLLAMA_URL, lmstudio_url=lmstudio_url(), local_servers=_local_servers(), selected_label=deepseek_model_label(get_deepseek_model()),
+        model_options=found["models"] if found["models"] is not None else list(ai_settings.DEEPSEEK_MODEL_OPTIONS), ollama_url=OLLAMA_URL, lmstudio_url=lmstudio_url(), local_servers=_local_servers(), selected_label=deepseek_model_label(get_deepseek_model()),
         api_key_configured=bool(current_app.config.get("DEEPSEEK_API_KEY") or stored_key("DEEPSEEK_API_KEY")),
         openai_api_key_configured=bool(current_app.config.get("OPENAI_API_KEY") or stored_key("OPENAI_API_KEY")),
         wavespeed_key_configured=bool(stored_key("WAVESPEED_API_KEY")), picture_maker=picture_makers.maker(),
@@ -71,7 +76,7 @@ def index():
         dt_grpc=picture_makers.draw_things_grpc(),
         dt_selected=dt_selected, dt_online=dt_online, dt_known=picture_makers.draw_things_known(dt_selected),
         invoke_url=picture_makers.invoke_url(), invoke_create_model=picture_makers.invoke_create_model(),
-        invoke_edit_model=picture_makers.invoke_edit_model(), invoke_models=picture_makers.invoke_models(),
+        invoke_edit_model=picture_makers.invoke_edit_model(), invoke_models=found["invoke"],
         openai_image_model=picture_makers.openai_model(), openai_image_models=picture_makers.OPENAI_MODELS,
         openai_image_quality=picture_makers.openai_quality(), openai_qualities=picture_makers.OPENAI_QUALITIES,
         archive=archive, archive_dir=ARCHIVE_DIR, saves=saves, restart=request.args.get("restart") == "1",
@@ -147,6 +152,56 @@ def checker_model_settings():
     else:
         flash(f"The fact checker now reads with {deepseek_model_label(get_checker_model())}.", "success")
     return redirect(url_for("settings.index", _anchor="checker"))
+
+
+_ASKED: dict = {}  # name: (when, answer)
+_ASKING: dict = {}  # name: the thread asking
+_ASK_LOCK = threading.Lock()
+ASK_IN_THREADS = False  # under tests; the app always asks in threads
+ASK_FOR, KEEP_ANSWER = 2.0, 60.0  # seconds the page waits for the servers; seconds an answer is kept
+
+
+def _ask_servers(questions: dict) -> dict:
+    """Ask the picture and model servers at once, each in its own thread, and wait at most ASK_FOR seconds in all: an
+    answer is kept KEEP_ANSWER seconds, and one still coming in time fills the cache for the next visit. Before this,
+    the page asked them one after another on every visit and waited out each timeout (InvokeAI 15 s, the model
+    servers 3 s: 18 s whenever those machines were off, 15 Dec 2026)."""
+    app = current_app._get_current_object()
+    if app.testing and not ASK_IN_THREADS:  # tests ask directly: no threads outliving a test, no answer kept between tests
+        answers = {}
+        for name, (fn, default) in questions.items():
+            try:
+                answers[name] = fn()
+            except Exception:
+                answers[name] = None
+        return {name: default if answers[name] is None else answers[name] for name, (_, default) in questions.items()}
+
+    def ask(name, fn):
+        try:
+            with app.app_context():
+                answer = fn()
+        except Exception:  # a server's trouble never takes the page down
+            answer = None
+        with _ASK_LOCK:
+            _ASKED[name] = (time.monotonic(), answer)
+
+    waiting = []
+    with _ASK_LOCK:
+        for name, (fn, _) in questions.items():
+            kept = _ASKED.get(name)
+            if kept and time.monotonic() - kept[0] < KEEP_ANSWER:
+                continue
+            job = _ASKING.get(name)
+            if job is None or not job.is_alive():
+                job = _ASKING[name] = threading.Thread(target=ask, args=(name, fn), daemon=True, name=f"ask {name}")
+                job.start()
+            waiting.append(job)
+    end = time.monotonic() + ASK_FOR
+    for job in waiting:
+        job.join(max(0.0, end - time.monotonic()))
+    with _ASK_LOCK:
+        return {name: _ASKED[name][1] if name in _ASKED and _ASKED[name][1] is not None else default
+                for name, (_, default) in questions.items()}
 
 
 def _local_servers() -> list[dict]:
