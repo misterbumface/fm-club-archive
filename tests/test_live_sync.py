@@ -531,14 +531,15 @@ def _values_row(**changes):
     row.update({c: "12" for c in live_sync.PERSON_TRAITS.values()}, **{c: "50" for c in live_sync.HIDDEN_ATTRIBUTES.values()})
     row.update({c: "1" for c in live_sync.EXPORT_POSITIONS}, pos_st="20", left_foot="50", right_foot="100", traits=str(1 << 34),
                height_cm="180", weight_kg="75", team_uid=str(CHELSEA), playing_team_uid=str(CHELSEA), home_reputation="5000",
-               current_reputation="6000", world_reputation="4000", current_ability="140")
+               current_reputation="6000", world_reputation="4000", current_ability="140", potential_ability="175")
     row.update(changes)
     return row
 
 
 def test_player_values_update_people_add_a_snapshot_dated_the_games_day_and_go_back_whole(small_world, tmp_path):
     with small_world.begin() as c:
-        c.execute(text("update people set status = 'player', team_uid = :t, current_ability = 120 where fm_uid = :m"), {"t": LIVERPOOL, "m": MYERS})
+        c.execute(text("update people set status = 'player', team_uid = :t, current_ability = 120, potential_ability = 150 where fm_uid = :m"),
+                  {"t": LIVERPOOL, "m": MYERS})
         before_today = c.execute(text("select max(game_date) from saves")).scalar()
     live = _live(tmp_path)
     row = _values_row()
@@ -554,14 +555,15 @@ def test_player_values_update_people_add_a_snapshot_dated_the_games_day_and_go_b
 
     def state():
         with small_world.connect() as c:
-            return (c.execute(text("select team_uid, reputation_current, current_ability from people where fm_uid = :m"), {"m": MYERS}).one(),
+            return (c.execute(text("select team_uid, reputation_current, current_ability, potential_ability from people where fm_uid = :m"),
+                              {"m": MYERS}).one(),
                     c.execute(text("select count(*) from player_snapshots")).scalar(), c.execute(text("select count(*) from saves")).scalar())
     before = state()
     plan = live_sync.apply(small_world, live, SAVE + ".fm")
     assert plan.new_day and len(plan.player_updates) == 1 and len(plan.snapshots) == 1
     with small_world.connect() as c:
-        assert tuple(c.execute(text("select team_uid, reputation_current, current_ability from people where fm_uid = :m"), {"m": MYERS}).one()) == (
-            CHELSEA, 6000, 140)
+        assert tuple(c.execute(text("select team_uid, reputation_current, current_ability, potential_ability from people where fm_uid = :m"),
+                               {"m": MYERS}).one()) == (CHELSEA, 6000, 140, 175)
         assert str(c.execute(text("select max(game_date) from saves")).scalar())[:10] == "2063-07-05"  # the archive's today follows the game
         snap = c.execute(text("select ps.attributes, ps.positions, ps.left_foot, ps.right_foot, ps.traits, ps.preferred_moves, s.file_name"
                               " from player_snapshots ps join saves s on s.id = ps.save_id where ps.person_uid = :m"), {"m": MYERS}).one()

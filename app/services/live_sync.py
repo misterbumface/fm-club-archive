@@ -73,7 +73,8 @@ Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
    22 Nov 2064), so up to 1,000 is taken.
 11. player values (round 18's step 12). The watcher's export holds every playing player (79,847 on the save's day, all
    in the archive). people: the team (the contract's club; the loan club during a loan, as the importer keeps it; none
-   once released: the export's team 0), the three reputations and current ability (the export has no potential).
+   once released: the export's team 0), the three reputations, current and potential ability (potential read from
+   15 Dec 2026: u16 two bytes after current ability; it matched the saves for all 78,546 players who had one).
    player_snapshots: a new one, dated the game's day, for each player whose attributes, positions, feet, hidden traits,
    preferred moves, height or weight changed since his newest snapshot (the importer reads about 47,000 players a save;
    32,697 had none of 2064). Values are converted as the importer does (fm_save.display_value: 1-100 to 1-20; the export
@@ -675,7 +676,7 @@ def _plan_moods(connection: Connection, live: sqlite3.Connection, branch: int, r
                                  "old": [*(getattr(old, f) for f in MOOD_FIELDS), _day(old.as_of)]})
 
 
-PLAYER_FIELDS = ("team_uid", "reputation_home", "reputation_current", "reputation_world", "current_ability")
+PLAYER_FIELDS = ("team_uid", "reputation_home", "reputation_current", "reputation_world", "current_ability", "potential_ability")
 SNAPSHOT_ATTRIBUTES = {
     "Crossing": "crossing", "Dribbling": "dribbling", "Finishing": "finishing", "Heading": "heading", "Long Shots": "long_shots",
     "Marking": "marking", "Off The Ball": "off_the_ball", "Passing": "passing", "Penalty Taking": "penalty_taking", "Tackling": "tackling",
@@ -740,12 +741,15 @@ def _plan_player_values(connection: Connection, live: sqlite3.Connection, branch
             result.teams_waiting += 1
             new_team = person.team_uid
         new = {"team_uid": new_team, "reputation_home": int(v["home_reputation"]), "reputation_current": int(v["current_reputation"]),
-               "reputation_world": int(v["world_reputation"]), "current_ability": int(v["current_ability"])}
+               "reputation_world": int(v["world_reputation"]), "current_ability": int(v["current_ability"]),
+               "potential_ability": int(v.get("potential_ability") or 0)}
         for k in PLAYER_FIELDS[1:4]:
             if not 0 <= new[k] <= 10_000:
                 new[k] = getattr(person, k)
         if not 1 <= new["current_ability"] <= 200:
             new["current_ability"] = person.current_ability
+        if not 1 <= new["potential_ability"] <= 200:  # rows read before 15 Dec 2026 have none
+            new["potential_ability"] = person.potential_ability
         if any(new[k] != getattr(person, k) for k in PLAYER_FIELDS):
             result.player_updates.append({"person_uid": uid, **new, "old": [getattr(person, k) for k in PLAYER_FIELDS]})
         try:
@@ -943,7 +947,7 @@ UNDO = {
 }
 UNDO["saves add"] = "delete from saves where id = :k0"
 UNDO["people values"] = ("update people set team_uid = :k1, reputation_home = :k2, reputation_current = :k3, reputation_world = :k4,"
-                         " current_ability = :k5 where fm_uid = :k0")
+                         " current_ability = :k5, potential_ability = :k6 where fm_uid = :k0")
 UNDO["person_moods add"] = "delete from person_moods where person_uid = :k0"
 UNDO["person_moods change"] = ("update person_moods set morale = :k1, happiness = :k2, sharpness = :k3, fatigue = :k4, condition = :k5,"
                                " as_of = :k6 where person_uid = :k0")
