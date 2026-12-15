@@ -453,6 +453,8 @@ def test_contracts_the_game_holds_become_current_and_are_taken_back(small_world,
         (NEWCOMER, ARSENAL, 300, "2063-01-01", "2063-01-01", "2065-06-30", 1),
         (2009999999, ARSENAL, 100, "2063-01-01", "2063-01-01", "2065-06-30", 1),  # not in the archive's people
         (NEWCOMER, LIVERPOOL, 50, "2060-01-01", "2060-01-01", "2061-06-30", 0)])  # expired, unlinked
+    c.execute("insert into contracts values (?, ?, null, 1814554072, 1, null, null, null, ?, '2063-07-01', '2063-07-05')",
+              (NEWCOMER, CHELSEA, 1))  # half read: no job, no dates (seen 27 Nov 2064); left out
     c.commit(); c.close()
 
     def deals():

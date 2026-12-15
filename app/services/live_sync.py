@@ -629,7 +629,7 @@ CONTRACT_DATES = ("signed", "joined", "expires")
 def _plan_contracts(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
     nations = {r[0] for r in connection.execute(text("select fm_uid from nations"))}
     game = [r for r in live.execute("select * from contracts where branch = ? and last_seen = ?", (branch, result.live_date))
-            if r["linked"] or r["team_uid"] in nations]
+            if (r["linked"] or r["team_uid"] in nations) and r["job"]]  # no job: a half-read contract (27 Nov 2064: wage 1,814,554,072)
     have = {(r.person_uid, r.team_uid, r.wage): r for r in connection.execute(
         text("select person_uid, team_uid, wage, signed, joined, expires, as_of from contracts"))}
     people = _known(connection, "people", {r["person_uid"] for r in game})
