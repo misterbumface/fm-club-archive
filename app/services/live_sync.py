@@ -8,9 +8,11 @@ A sync adds rows the archive does not have and fills fields the archive left emp
 anything. Each row it adds or fills is written down (``live_sync_rows``), so the last sync can be taken back exactly.
 
 Datasets, in the order the comparison of 15 Dec 2026 (round 18) set:
-1. transfers: the moves after the newest save's date. Every archive move from 2062 on was among the watcher's, with
-   the same fees, so a newer move is safe to add. Kinds above 15 stay out, as the save importer leaves them out. A
-   move whose player or team the archive does not know yet waits (it would show nowhere).
+1. transfers: every move the watcher holds (it reads them from 2062 on) that the archive lacks. Every archive move from
+   2062 on was among the watcher's, with the same fees, so the others are safe to add: newer moves, and older ones the
+   save importer skipped because it did not know a team (it skips a move whose team number it cannot name). Kinds
+   above 15 stay out, as the importer leaves them out. A move whose player or team the archive does not know waits (it
+   would show nowhere); it joins once its club does (step 4).
 2. scores and team stats of new matches. A save lists the season's games before they are played, so a new match's
    fixture is in the archive already, without a score: the sync fills its score, extra time, penalties and crowd, and
    adds the teams' stats. On 15 Dec 2026 all 239,045 matches in both agreed on all eight score fields, and all 1,340
@@ -170,8 +172,7 @@ def cached_plan(connection: Connection, live_file: Path | None, save_file: str |
 def _plan_transfers(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
     rows = [dict(r) for r in live.execute(
         "select person_uid, date, kind, ifnull(from_uid, 0) from_uid, ifnull(to_uid, 0) to_uid, nullif(squad_uid, 0) squad_uid,"
-        " fee, fee_with_add_ons from transfers where branch = ? and date >= ? and kind <= ? order by date, person_uid",
-        (branch, result.since, CLUB_KINDS))]
+        " fee, fee_with_add_ons from transfers where branch = ? and kind <= ? order by date, person_uid", (branch, CLUB_KINDS))]
     people = _known(connection, "people", {r["person_uid"] for r in rows})
     teams = _known(connection, "teams", {r[k] for r in rows for k in ("from_uid", "to_uid", "squad_uid") if r[k]}) | {t["fm_uid"] for t in result.teams}
     for row in rows:

@@ -35,7 +35,7 @@ def _live(tmp_path, save=SAVE, game_date="2063-07-05"):
         (MYERS, "2063-07-04", 4, LIVERPOOL, UNKNOWN_TEAM, 0, 0, 0, 1, "2063-07-04"),  # a team the archive lacks: waits
         (MYERS, "2063-07-04", 37, LIVERPOOL, CHELSEA, 0, 0, 0, 1, "2063-07-04"),  # not a club move: never added
         (MYERS, "2063-07-04", 1, LIVERPOOL, CHELSEA, 0, 1, 1, 2, "2063-07-04"),  # another branch (an older save's line)
-        (MYERS, "2063-06-01", 1, LIVERPOOL, CHELSEA, 0, 1, 1, 1, "2063-06-01"),  # before the save
+        (MYERS, "2063-06-01", 1, LIVERPOOL, CHELSEA, 0, 1, 1, 1, "2063-06-01"),  # before the save, which skipped it: added
     ])
     c.executescript("""
         create table results (home_uid integer, away_uid integer, match_date text, branch integer, stage_uid integer, match_id integer,
@@ -117,12 +117,12 @@ def _moves(small_world):
         return c.execute(text("select date, kind, from_uid, to_uid, squad_uid, fee from transfers order by date")).all()
 
 
-def test_a_sync_adds_only_newer_club_moves_the_archive_can_show(small_world, tmp_path):
+def test_a_sync_adds_the_club_moves_the_archive_lacks_and_can_show(small_world, tmp_path):
     _with_saved_move(small_world)
     with small_world.connect() as c:
         plan = live_sync.plan(c, _live(tmp_path), SAVE + ".fm")
     assert plan.problem is None and plan.since == "2063-07-01" and plan.live_date == "2063-07-05"
-    assert [(m["date"], m["kind"], m["squad_uid"]) for m in plan.transfers] == [("2063-07-03", 1, None)]
+    assert [(m["date"], m["kind"], m["squad_uid"]) for m in plan.transfers] == [("2063-06-01", 1, None), ("2063-07-03", 1, None)]
     assert plan.transfers_waiting == 1
 
 
@@ -136,11 +136,11 @@ def test_a_sync_is_written_down_and_taken_back_exactly(small_world, tmp_path):
     _with_saved_move(small_world)
     live = _live(tmp_path)
     before = _moves(small_world)
-    assert live_sync.apply(small_world, live, SAVE + ".fm").count == 1
-    assert len(_moves(small_world)) == len(before) + 1
+    assert live_sync.apply(small_world, live, SAVE + ".fm").count == 2
+    assert len(_moves(small_world)) == len(before) + 2
     assert live_sync.apply(small_world, live, SAVE + ".fm").count == 0  # nothing twice
     with small_world.connect() as c:
-        assert live_sync.last_sync(c)["counts"]["transfers"] == 1
+        assert live_sync.last_sync(c)["counts"]["transfers"] == 2
     live_sync.undo_last(small_world)
     assert _moves(small_world) == before
 
@@ -165,7 +165,7 @@ def test_the_settings_page_shows_the_sync_and_the_button_syncs(app, small_world,
     monkeypatch.setattr(config, "read_archive_settings", lambda *a: archive)
     client = app.test_client()
     page = client.get("/settings/").get_data(as_text=True)
-    assert "Sync from game" in page and "1 new transfer, 2063-07-03 to 2063-07-03" in page
+    assert "Sync from game" in page and "2 new transfers, 2063-06-01 to 2063-07-03" in page
     client.post("/settings/live-sync")
     assert any(m.kind == 1 and str(m.date) == "2063-07-03" for m in _moves(small_world))
 
