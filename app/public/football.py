@@ -9,7 +9,7 @@ from sqlalchemy.engine import Connection
 
 from app.extensions import db
 from app.models import world as world_models
-from app.services import world_queries as q
+from app.services import match_replays, world_queries as q
 
 LEAGUES = 8  # the strongest top divisions on the scores and tables pages, after the followed clubs' leagues
 CLUB_RESULTS, CLUB_FIXTURES = 8, 5
@@ -118,11 +118,95 @@ def club(c: Connection, team_uid: int) -> dict | None:
 
 
 GOAL_KINDS = {0: "", 1: "og", 2: "pen"}  # goals in the save's event list (3 is a red card, 4 and 5 shoot-out kicks)
-STATS = (("Possession", "possession", "%"), ("Expected goals (xG)", "xg", ""), ("Shots", "shots", ""), ("Shots on target", "shots_on_target", ""),
-         ("Long shots", "long_shots", ""), ("Clear-cut chances", "clear_cut_chances", ""), ("Half chances", "half_chances", ""), ("Saves", "saves", ""),
+STATS = (("Estimated possession", "possession", "%"), ("Expected goals (xG)", "xg", ""), ("Shots", "shots", ""), ("Shots on target", "shots_on_target", ""),
+         ("Corners", "corners", ""), ("Woodwork", "woodwork", ""), ("Long shots", "long_shots", ""), ("Clear-cut chances", "clear_cut_chances", ""), ("Half chances", "half_chances", ""), ("Saves", "saves", ""),
          ("Passes completed", "passes_completed", ""), ("Crosses", "crosses", ""),
          ("Tackles won", "tackles_won", ""), ("Interceptions", "interceptions", ""), ("Fouls", "fouls", ""),
          ("Yellow cards", "yellow_cards", ""), ("Red cards", "red_cards", ""))
+
+
+def _legacy_changes(entries, lineups):
+    """Through 0.10, simultaneous substitutions were paired in database order."""
+    from collections import Counter
+    from app.services.tactics import SLOT_WORDS
+
+    def window(e):
+        return e.get("side"), e["minute"]
+
+    def names(players):
+        return ", ".join(p["name"] or f"Number {p['shirt_number']}" for p in players)
+
+    counts = Counter(window(e) for e in entries if e["kind"] == "substitution")
+    seen = set()
+    for e in entries:
+        key = side, minute = window(e)
+        if e["kind"] != "substitution" or counts[key] < 2:
+            yield e
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        parts = []
+        if side in (0, 1) and len(lineups) == 2:
+            players = lineups[side]["starters"] + lineups[side]["subs"]
+            coming = [p for p in players if f"{p['minute_on']}'" == minute]
+            leaving = [p for p in players if f"{p['minute_off']}'" == minute and not p["red_cards"]]
+            for pos in dict.fromkeys(p["end_position"] for p in coming):
+                arrivals = [p for p in coming if p["end_position"] == pos]
+                departures = [p for p in leaving if p["end_position"] == pos]
+                role = SLOT_WORDS.get(pos, pos)
+                label = f" ({role})" if role else ""
+                if pos and len(arrivals) == len(departures) == 1:
+                    parts.append(f"{names(arrivals)} replaces {names(departures)}{label}.")
+                    leaving.remove(departures[0])
+                else:
+                    parts.append(f"On{label} — {names(arrivals)}.")
+            if leaving:
+                parts.append(f"Off — {names(leaving)}.")
+        yield dict(e, text=" ".join(parts) or f"{counts[key]} changes.")
+
+
+def _commentary(c: Connection, fixture_id: int, lineups: list) -> dict | None:
+    """Presentation only. Preserve event order across stoppage time and shoot-outs."""
+    log = match_replays.commentary(c, fixture_id)
+    if not log or log["format"] != "fm-archive-commentary/1" or not log["entries"]:
+        return None
+    entries = sorted(log["entries"], key=lambda e: e["order"])
+    if (log["version"] or "").startswith(tuple(f"commentary 0.{n} " for n in range(11))):
+        entries = list(_legacy_changes(entries, lineups))
+    return {
+        "aggregate": log["aggregate"],
+        "preview": [e for e in entries if e["period"] == "pre_match"],
+        "updates": [e for e in reversed(entries) if e["period"] not in ("pre_match", "summary")],
+        "summary": [e for e in entries if e["period"] == "summary"],
+    }
+
+
+def _timeline(goals, lineups):
+    """Use recorded incidents only. Keep stoppage time within its half."""
+    events = []
+    def add(minute, added, side, label, name):
+        if minute:
+            when = str(minute) + (f"+{added}" if added else "")
+            events.append((minute, added or 0, side, label, name or "Unknown", when))
+
+    reds = set()
+    for g in goals:
+        kind = g["kind"]
+        label = {0: "Goal", 1: "Own goal", 2: "Penalty scored", 3: "Red card"}.get(kind)
+        if label:
+            add(g["minute"], g["added_time"], g["side"], label, g["name"])
+        if kind == 3:
+            reds.add((g["side"], g["scorer_uid"]))
+    for side, lineup in enumerate(lineups):
+        for p in lineup["starters"] + lineup["subs"]:
+            add(p["minute_on"], 0, side, "On", p["name"])
+            if not p.get("red_cards"):
+                add(p["minute_off"], p.get("added_time_off"), side, "Off", p["name"])
+            add(p.get("booked_minute"), 0, side, "Yellow card", p["name"])
+            if (side, p["person_uid"]) not in reds:
+                add(p.get("sent_off_minute"), 0, side, "Red card", p["name"])
+    return sorted(events, key=lambda event: event[:2])
 
 
 def match(c: Connection, fixture_id: int) -> dict | None:
@@ -150,14 +234,23 @@ def match(c: Connection, fixture_id: int) -> dict | None:
             total = (a or 0) + (b or 0)
             stats.append({"label": label, "home": f"{a}{unit}", "away": f"{b}{unit}", "share": round(100 * a / total) if total else 50})
         for side in (home, away):
-            starters = [dict(p) for p in side["players"] if p["start_position"] or (p["played"] and not p["minute_on"])]
-            subs = [p for p in side["players"] if p["person_uid"] not in {s["person_uid"] for s in starters} and p["played"]]
+            starters = [dict(p) for p in side["players"] if p["start_position"]]
+            if len(starters) != 11:
+                starters = [dict(p) for p in side["players"] if p["start_position"] or (p["played"] and not p["minute_on"])]
+            subs = [p for p in side["players"] if p["seq"] not in {s["seq"] for s in starters} and p["played"]]
             lineups.append({"starters": starters, "pitch": _on_the_pitch(starters), "subs": subs,
                             "unused": [p for p in side["players"] if not p["played"]], "shape": _shape(starters)})
-    known = q.fixture_player_games(c, fixture_id) if not lineups else [[], []]
-    return {"game": game, "fixture": f, "goals": goals, "report": report, "stats": stats, "lineups": lineups,
+    from app.services import match_desk
+    commentary = _commentary(c, fixture_id, lineups)
+    desk = match_desk.build(c, data, [game[k].get("name") for k in ("home","away")],
+                            (commentary or {}).get("updates", []))
+    recovered = None if lineups else match_replays.recovered_sheet(c, fixture_id)
+    if recovered:
+        stats = recovered["stats"]
+    known = q.fixture_player_games(c, fixture_id) if not lineups and not recovered else [[], []]
+    return {"desk": desk, "game": game, "fixture": f, "goals": goals, "report": report, "stats": stats, "lineups": lineups,
             "known": known if any(known) else None,
-            "text": _report_text(f), "ref": f"match:{str(f['date'])[:10]}:{f['home_uid']}:{f['away_uid']}"}
+            "commentary": commentary, "recovered": recovered, "timeline": [] if commentary else _timeline(data["goals"], lineups), "text": _report_text(f), "ref": f"match:{str(f['date'])[:10]}:{f['home_uid']}:{f['away_uid']}"}
 
 
 FORM_GAMES, MEETINGS = 5, 5

@@ -1,0 +1,19 @@
+<p class="context"><b>FM season average</b> · Verified league records through {{ end.strftime('%d %b %Y') }}. The minimum uses all league minutes. Rank uses FM’s rating total divided by rated appearances, before rounding. Equal averages share rank.</p>
+{% if position != 'all' %}<p class="context">Players are grouped by their most played position. The average covers their entire league season.</p>{% endif %}
+{% if not league and reference %}<p class="context">{{ reference|map(attribute='name')|join(' · ') }}</p>{% endif %}
+{% if rows %}
+<div class="browse"><h2>{{ positions[position][0] }} <span id="matches">{{ total }}</span></h2><input id="filter" type="search" placeholder="Find player, club or league" aria-label="Filter rankings"></div>
+<div class="scroll"><table class="ranking"><thead><tr>
+{% for label in ['Rank','Player','Starts','Subs','Minutes','Rated apps','FM average'] %}
+<th><button data-index="{{ loop.index0 }}">{{ label }} <span>{{ '↓' if loop.last else '↕' }}</span></button></th>
+{% endfor %}
+</tr></thead><tbody>
+{% for r in rows %}
+<tr data-search="{{ r.name }} {{ r.club }} {{ r.competition }}">
+<td>{{ r.rank }}</td>
+<td>{{ m.person(r.uid,r.name) }}<div><a href="{{ url_for('world.club',uid=r.team) }}">{{ r.club }}</a> · {{ r.competition }}</div></td>
+<td>{{ r.starts }}</td><td>{{ r.subs }}</td><td>{{ r.minutes }}</td><td>{{ r.rated_games }}</td>
+<td data-value="{{ r.rating_total / (10*r.rated_games) }}" title="{{ '%.1f'|format(r.rating_total/10) }} points from {{ r.rated_games }} rated appearances"><b>{{ '%.2f'|format(r.season_avg) }}</b></td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}

@@ -870,3 +870,7 @@
 .maker .archive-fields { margin: .7rem 0 .3rem; }
 .archive-fields .span-two { grid-column: 1 / -1; }
 @media (max-width: 700px) { .setting-row { grid-template-columns: 1fr; } .setting-row .row-buttons { justify-content: flex-start; } }
+
+#idle-bios [aria-pressed="true"] { background:#18583e; border-color:#18583e; color:white; opacity:1; cursor:default; }
+#idle-bios .row-buttons { gap:5px; }
+#bio-timing { display:flex; }

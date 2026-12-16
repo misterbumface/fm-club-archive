@@ -84,7 +84,8 @@ def ensure_tables() -> None:
     """The two replay tables. The app makes new tables at the first import of a new version (save_import.create_tables);
     until then a cycle makes its own."""
     engine = db.engines[world_models.BIND]
-    for model in (world_models.WorldMatchReplay, world_models.WorldMatchReplayShot, world_models.WorldMatchCommentary):
+    for model in (world_models.WorldMatchReplay, world_models.WorldMatchReplayShot, world_models.WorldMatchCommentary,
+                  world_models.WorldReplayStarters):
         model.__table__.create(engine, checkfirst=True)
         for index in model.__table__.indexes:
             index.create(engine, checkfirst=True)
@@ -432,6 +433,13 @@ def keep_answer(answer: dict) -> str:
                      "assist_reason": (s["assist_reason"] or "")[:200] or None} for s in facts.get("shots") or []]
             if rows:
                 connection.execute(world_models.WorldMatchReplayShot.__table__.insert(), rows)
+            starters = answer.get("starters")
+            if (answer.get("entry_sha256") and isinstance(starters, list) and len(starters) == 2
+                    and all(isinstance(team, list) and len(team) == 11 for team in starters)
+                    and all(type(uid) is int and uid > 0 for team in starters for uid in team)
+                    and len(set(starters[0] + starters[1])) == 22):
+                connection.execute(world_models.WorldReplayStarters.__table__.insert().prefix_with("OR REPLACE"), [{
+                    "fixture_id": fixture, "entry_sha256": answer["entry_sha256"], "starters": starters}])
             commentary = answer.get("commentary")
             if isinstance(commentary, dict) and commentary.get("format") == COMMENTARY_FORMAT and commentary.get("entries") \
                     and commentary.get("fixture_id") == fixture:
@@ -451,7 +459,7 @@ def commentary(connection, fixture_id: int) -> dict | None:
     if not _have_tables(connection) or not connection.execute(text(
             "select count(*) from sqlite_master where type = 'table' and name = 'match_commentary'")).scalar():
         return None
-    row = connection.execute(text("select c.* from match_commentary c join match_replays r on r.fixture_id = c.fixture_id "
+    row = connection.execute(text("select c.*, r.pkm_sha256 as keeper_hash from match_commentary c join match_replays r on r.fixture_id = c.fixture_id "
                                   "where c.fixture_id = :f and r.status = 'accepted'"), {"f": fixture_id}).mappings().first()
     if row is None:
         return None
@@ -459,6 +467,19 @@ def commentary(connection, fixture_id: int) -> dict | None:
     for key in ("score", "penalties", "entries"):
         if isinstance(out[key], str):
             out[key] = json.loads(out[key])
+    from app.services.keeper_tracking import lookup, note
+    sha = out.pop("keeper_hash")
+    for entry in out["entries"]:
+        diagram = entry.get("goal_map")
+        if not diagram or not diagram.get("steps"):
+            continue
+        shot = diagram["steps"][-1]
+        if shot.get("kind") == "shot":
+            flight = lookup(connection, fixture_id, sha, shot.get("seq"), entry.get("side"), diagram=diagram)
+            if flight:
+                diagram["flight"] = flight
+                if flight["touch"] is not None:
+                    diagram["keeper_note"] = note(flight)
     return out
 
 
@@ -506,6 +527,50 @@ def _have_tables(connection) -> bool:
                                    "('match_replays', 'match_replay_shots')")).scalar() == 2
 
 
+def eyewitness_details(connection, refs, results=()):
+    """Private desk observations. Check against this career, match, goal and participants."""
+    matches = {r for r in refs if r.startswith("match:")}
+    if not matches and not results:
+        return []
+    try:
+        tool = tool_dir()
+        if not tool:
+            return []
+        rows = json.loads((tool / "editorial" / (career_slug() + ".json")).read_text(encoding="utf-8"))
+        details = []
+        for note in rows:
+            if note["match"] not in matches and not results:
+                continue
+            _, day, home, away = note["match"].split(":")
+            facts = connection.execute(text("""
+                select h.name home, a.name away, s.name scorer, p.name passer, g.minute, g.added_time
+                from fixtures f join goals g on g.fixture_id=f.id
+                join teams h on h.fm_uid=f.home_uid join teams a on a.fm_uid=f.away_uid
+                join people s on s.fm_uid=g.scorer_uid
+                join match_players m on m.fixture_id=f.id and m.side=g.side and m.person_uid=:passer
+                join people p on p.fm_uid=m.person_uid
+                where f.date=:day and f.home_uid=:home and f.away_uid=:away
+                and f.home_goals=:x and f.away_goals=:y
+                and g.scorer_uid=:scorer and g.minute=:minute and g.added_time=:added and g.kind=0
+                and (g.assist_uid is null or g.assist_uid=m.person_uid)
+                and m.played=1 and m.assists>0 and coalesce(m.minute_on,0)<=g.minute
+                and (coalesce(m.minute_off,0)=0 or m.minute_off>=g.minute)
+            """), dict(day=day, home=int(home), away=int(away), x=note["score"][0], y=note["score"][1],
+                       scorer=note["scorer"], passer=note["passer"], minute=note["minute"], added=note["added"])).mappings().all()
+            if len(facts) == 1 and isinstance(note["delivery"], str):
+                result = f"{day}: {facts[0]['home']} {note['score'][0]}-{note['score'][1]} {facts[0]['away']}, "
+                if note["match"] not in matches and not any(line.startswith(result) for line in results):
+                    continue
+                details.append(dict(facts[0], date=day, delivery=note["delivery"][:300],
+                                    source="Eyewitness description of the pass only"))
+        return details
+    except FileNotFoundError:
+        return []
+    except Exception:  # an optional desk note must never stop an edition
+        log.exception("Could not verify match observations")
+        return []
+
+
 def notebook_facts(connection, fixture_id: int) -> dict | None:
     if not _have_tables(connection):
         return None
@@ -531,7 +596,27 @@ def _notebook_facts(connection, fixture_id: int, names) -> dict | None:
     shots = [dict(s) for s in connection.execute(text("select * from match_replay_shots where fixture_id = :f order by seq"),
                                                  {"f": fixture_id}).mappings()]
     by_seq = {s["seq"]: s for s in shots}
+    from app.services.world_queries import preferred_feet
+    feet = preferred_feet(connection, fixture_id, (s["person_uid"] for s in shots))
     length = replay["pitch_length_m"] or 105.0
+
+    def shooting_context(shot):
+        if not shot:
+            return {}
+        info = {}
+        if foot := feet.get(shot["person_uid"]):
+            info["preferred_foot"] = foot
+        along, left = shot["along_m"], shot["left_m"]
+        if (replay["pitch_length_m"] and along is not None and left is not None
+                and 0 <= along <= length and abs(left) <= (replay["pitch_width_m"] or 100) / 2):
+            depth = length - along
+            info["shot_position"] = {
+                "area": "inside the box" if depth <= 16.5 and abs(left) <= 20.16 else "outside the box",
+                "side": "centre" if abs(left) < 3.66 else "left" if left > 0 else "right",
+                "metres_from_goal_line": round(depth, 1),
+                "metres_off_centre": round(abs(left), 1),
+            }
+        return info
 
     def when(minute, added):
         return f"{minute}+{added}" if added else str(minute)
@@ -550,6 +635,16 @@ def _notebook_facts(connection, fixture_id: int, names) -> dict | None:
         shot = by_seq.get(g["seq"])
         line = {"minute": when(g["minute"], g["added"]), "team": teams[g["side"]], "scorer": names.person(g["scorer_uid"]),
                 "distance_m": round(g["distance_m"]) if g.get("distance_m") is not None else None}
+        if shot and shot["person_uid"] == g["scorer_uid"] and shot["side"] == g["side"]:
+            line.update(shooting_context(shot))
+            from app.services.keeper_tracking import lookup
+            flight = lookup(connection, fixture_id, replay.get("pkm_sha256"), g["seq"], g["side"], g["scorer_uid"])
+            if flight and flight["touch"] is not None:
+                line["goalkeeper_intervention"] = {
+                    "goalkeeper": flight["name"],
+                    "evidence": "Tracking suggests a touch before the ball went in. Qualify as apparent. "
+                                "No separate save, rebound, own goal, body part or blame is established."
+                }
         if g.get("header_likely"):
             line["header"] = "likely"
         if g.get("xg_ambiguous"):
@@ -565,6 +660,8 @@ def _notebook_facts(connection, fixture_id: int, names) -> dict | None:
             line["delivery"] = {"kind": delivery_words(delivery, length), "by": names.person(delivery["from_uid"]),
                                 "from_the": side_word(delivery.get("from_left_m")),
                                 "metres_from_goal_line": round(length - delivery["from_along_m"]) if delivery.get("from_along_m") is not None else None}
+            if delivery.get("seconds_before") is not None:
+                line["delivery"]["seconds_before_shot"] = delivery["seconds_before"]
         rebound = g.get("rebound")
         if rebound and rebound.get("kind") in ("direct", "second_phase"):
             told = {"after": {"saved": "a save", "blocked": "a block", "woodwork": "the woodwork"}[rebound["outcome"]],
@@ -575,9 +672,31 @@ def _notebook_facts(connection, fixture_id: int, names) -> dict | None:
                 line["after_a_save"] = {**told, "then": "the team kept the ball and played it again: not a rebound"}
         if g.get("set_piece"):
             line["from_a"] = g["set_piece"]
+        second = g.get("second_ball") or {}
+        if (second.get("action") in ("clearance", "unsuccessful pass") and not delivery
+                and not g.get("assist_uid") and not rebound):
+            context = {"opponent": names.person(second["defender_uid"]), "action": second["action"],
+                       "seconds_before_shot": second["seconds_before_shot"]}
+            prior = second.get("preceding_ball")
+            if prior:
+                context["before_that"] = {"kind": prior["kind"], "by": names.person(prior["by_uid"]),
+                                          "flank": prior.get("flank")}
+            line["second_ball"] = context
         move = g.get("move") or {}
-        if move.get("passes"):
+        if move.get("passes") and "second_ball" not in line:
             line["move"] = {"passes": move["passes"], "seconds": move.get("seconds")}
+            passers = [names.person(uid) for uid in move.get("players") or []]
+            sequence = move.get("passers_in_order")
+            ordered = ([names.person(uid) for uid in sequence]
+                       if isinstance(sequence, list) and len(sequence) == move["passes"]
+                       and set(sequence) == set(move.get("players") or []) else [])
+            if ordered and all(ordered):
+                line["move"]["passers_in_order"] = ordered
+            elif any(passers):
+                line["move"]["passers_involved_unordered"] = sorted({p for p in passers if p})
+            start = move.get("started_along_m")
+            if start is not None and 0 <= start <= length:
+                line["move"]["first_recorded_action"] = "own half" if start < length / 2 else "opposition half"
         goals.append({k: v for k, v in line.items() if v is not None})
     missed = [s for s in shots if s["outcome"] != "goal" and s["xg"] is not None and not s["xg_ambiguous"]]
     best = max(missed, key=lambda s: s["xg"], default=None)
@@ -587,17 +706,65 @@ def _notebook_facts(connection, fixture_id: int, names) -> dict | None:
         "source": "FM's own replay of this game, checked against its result, scorers and minutes",
         "expected_goals": {teams[0]: round(replay["home_xg"], 2), teams[1]: round(replay["away_xg"], 2)},
         "goals": goals,
-        "how_to_use": ("Numbers only as given here. header \"likely\" is the replay's inference, not a fact: say it with a "
+        "how_to_use": ("Use shot_position from the attacking team's perspective to describe where the shot was taken. "
+                       "Preferred foot is profile context only. Never infer the foot used, curl, height, technique or "
+                       "destination from preference, position or a reconstructed route. "
+                       "Numbers only as given here. header \"likely\" is the replay's inference, not a fact: say it with a "
                        "qualifier (\"appeared to head it in\") or leave it out; no header field means the replay does not "
-                       "show the body part, not a shot with the foot. No assist means the replay does not show who gave "
-                       "the ball: do not name one. A delivery is the scorer's last ball, from a team-mate; its kind is how a viewer saw it (a ball into the area is low or from the edge of the box: not a cross from the wing). A chance_xg is "
+                       "show the body part, not a shot with the foot. Only passers_in_order gives the sequence. Never infer who received each ball. "
+                       "Use a named delivery for the last pass. Credit an assist only when given. A delivery is the scorer's last ball, from a team-mate; its kind is how a viewer saw it (a ball into the area is low or from the edge of the box: not a cross from the wing). A chance_xg is "
                        "shared by attempts close together: never give one attempt its own value. after_a_save is not a "
-                       "rebound."),
+                       "rebound. For a second_ball goal tell the build-up in order: before_that if present, "
+                       "then the opponent’s recorded action, then the shot. This is not an assist. Never assume "
+                       "a defensive error, a header or an intended recipient."),
     }
+    def priority(s):
+        return (s["outcome"] == "woodwork", bool(s["clear_cut"]),
+                0 if s["xg_ambiguous"] else s["xg"] or 0, s["outcome"] == "saved")
+
+    chances = [s for s in shots if s["outcome"] in ("saved", "woodwork", "missed", "blocked")
+               and (s["outcome"] in ("saved", "woodwork") or s["clear_cut"]
+                    or (not s["xg_ambiguous"] and (s["xg"] or 0) >= 0.10))]
+    selected = sorted(chances, key=priority, reverse=True)[:6]
+    if selected:
+        facts["key_chances"] = []
+        for s in sorted(selected, key=lambda row: row["seq"]):
+            chance = {"minute": when(s["minute"], s["added"]), "team": teams[s["side"]],
+                      "player": names.person(s["person_uid"]), "ended": s["outcome"],
+                      "from_the": side_word(s["left_m"])}
+            if s["distance_m"] is not None:
+                chance["distance_m"] = round(s["distance_m"])
+            if not s["xg_ambiguous"] and s["xg"] is not None:
+                chance["xg"] = round(s["xg"], 2)
+            chance.update(shooting_context(s))
+            facts["key_chances"].append({k: v for k, v in chance.items() if v is not None})
     if best and best["xg"] >= 0.15:
-        facts["best_chance_not_scored"] = {"minute": when(best["minute"], best["added"]), "player": names.person(best["person_uid"]),
+        facts["best_chance_not_scored"] = {**shooting_context(best), "minute": when(best["minute"], best["added"]), "player": names.person(best["person_uid"]),
                                            "team": teams[best["side"]], "xg": round(best["xg"], 2), "ended": best["outcome"],
                                            "distance_m": round(best["distance_m"]) if best["distance_m"] is not None else None}
     if any(no_row.values()):
         facts["goals_not_in_the_replay_list"] = "penalties and own goals: take them from the match report"
     return facts
+
+
+def recovered_sheet(connection, fixture_id):
+    """Use only the accepted source. Never manufacture positions, ratings or unused subs."""
+    if not connection.execute(text("select 1 from sqlite_master where type='table' and name='match_replay_starters'")).scalar():
+        return None
+    row = connection.execute(text(
+        "select s.starters,r.home_xg,r.away_xg from match_replay_starters s join match_replays r "
+        "on r.fixture_id=s.fixture_id and r.entry_sha256=s.entry_sha256 "
+        "where s.fixture_id=:id and r.status='accepted'"), {"id": fixture_id}).first()
+    if not row:
+        return None
+    teams = json.loads(row.starters)
+    names = dict(connection.exec_driver_sql("select fm_uid,name from people where fm_uid in (" +
+                                            ",".join(["?"] * 22) + ")", tuple(teams[0] + teams[1])).all())
+    stats = []
+    shots = dict(connection.execute(text("select side,count(*) from match_replay_shots where fixture_id=:id group by side"),
+                                    {"id": fixture_id}).all())
+    for label, a, b in (("Shots recorded in replay", shots.get(0, 0), shots.get(1, 0)),
+                        ("Replay xG", row.home_xg, row.away_xg)):
+        if a is not None and b is not None and a + b > 0:
+            stats.append(dict(label=label, home=round(a, 2), away=round(b, 2), share=round(100 * a / (a + b))))
+    return dict(teams=[[dict(uid=u, name=names.get(u)) for u in team] for team in teams], stats=stats)

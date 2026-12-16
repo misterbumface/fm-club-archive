@@ -7,11 +7,12 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/world.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/pages.css') }}">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏆</text></svg>">
+  {% block styles %}{% endblock %}
 </head>
 <body>
 <header class="top"><div class="wrap">
   <a class="brand" href="{{ url_for('news.newsstand') }}">FM World <b>Archive</b></a>
-  <nav class="nav"><a href="{{ url_for('news.newsstand') }}">News</a><a href="{{ url_for('world.home') }}">Today</a>{% if social_enabled() %}<a href="{{ url_for('social.feed') }}">Feed</a>{% endif %}<a href="{{ url_for('world.clubs') }}">Clubs</a><a href="{{ url_for('world.competitions') }}">Competitions</a><a href="{{ url_for('world.nations') }}">Nations</a><a href="{{ url_for('world.awards') }}">Awards</a><a href="{{ url_for('news.desk') }}">Desk</a><a href="{{ url_for('news.gallery') }}">Gallery</a><a href="{{ url_for('world.pictures') }}">Pictures</a><a href="{{ url_for('settings.index') }}">Settings</a></nav>
+  <nav class="nav"><a href="{{ url_for('news.newsstand') }}">News</a><a href="{{ url_for('world.home') }}">Today</a>{% if social_enabled() %}<a href="{{ url_for('social.feed') }}">Feed</a>{% endif %}<a href="{{ url_for('world.clubs') }}">Clubs</a><a href="{{ url_for('world.players') }}">Players</a><a href="{{ url_for('world.competitions') }}">Competitions</a><a href="{{ url_for('world.nations') }}">Nations</a><a href="{{ url_for('world.awards') }}">Awards</a><a href="{{ url_for('news.desk') }}">Desk</a><a href="{{ url_for('news.gallery') }}">Gallery</a><a href="{{ url_for('world.pictures') }}">Pictures</a><a href="{{ url_for('settings.index') }}">Settings</a></nav>
   <form class="search" action="{{ url_for('world.search') }}"><input name="q" value="{{ term or '' }}" placeholder="Search clubs, players, competitions…"></form>
   {% if today %}<div class="date">{{ today.strftime('%-d %b %Y') }}</div>{% endif %}
 </div></header>
@@ -55,7 +56,20 @@ document.querySelectorAll("nav.tabs").forEach((nav) => {
     const on = a.dataset.tab === id;
     a.classList.toggle("active", on);
     a.setAttribute("aria-selected", on);
-    document.getElementById(a.dataset.tab).hidden = !on;
+    const panel = document.getElementById(a.dataset.tab);
+    panel.hidden = !on;
+    if (on && panel.dataset.panelUrl && !panel.hasAttribute("aria-busy")) {
+      panel.setAttribute("aria-busy", "true");
+      fetch(panel.dataset.panelUrl).then(response => {
+        if (!response.ok) throw Error();
+        return response.text();
+      }).then(html => {
+        panel.innerHTML = html;
+        delete panel.dataset.panelUrl;
+      }).catch(() => {
+        panel.querySelector('[role=status]').textContent = 'Could not load seasons.';
+      }).finally(() => panel.removeAttribute("aria-busy"));
+    }
   });
   const fromHash = () => (links.find((a) => "#" + a.dataset.tab === location.hash) || links[0]).dataset.tab;
   show(fromHash());
@@ -63,6 +77,13 @@ document.querySelectorAll("nav.tabs").forEach((nav) => {
     event.preventDefault();
     show(a.dataset.tab);
     history.replaceState(null, "", "#" + a.dataset.tab);
+  }));
+  document.querySelectorAll(".cover-link").forEach(link => link.addEventListener("click", event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    history.pushState(null, "", link.hash);
+    show(fromHash());
+    nav.scrollIntoView({block: "start"});
   }));
   window.addEventListener("hashchange", () => show(fromHash()));
 });

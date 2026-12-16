@@ -169,7 +169,7 @@ def test_a_played_score_opens_its_match_page(site):
     pages = site.test_client()
     assert f"/matches/{played}/" in pages.get("/clubs/630/chelsea").data.decode()  # the 3-0 links to its match
     page = pages.get(f"/matches/{played}/chelsea-liverpool").data.decode()
-    assert "<b>3</b><b>0</b>" in page and "Chelsea" in page and "Liverpool" in page and "no detailed report" in page
+    assert "<b>3</b><b>0</b>" in page and "Chelsea" in page and "Liverpool" in page and "Automated result" in page and 'id="report"' in page
     coming = pages.get(f"/matches/{later}").data.decode()  # not played yet: its preview
     assert "Liverpool v Arsenal: preview" in coming and "Head to head" not in coming and "Form" in coming
     assert f"/matches/{later}/" in pages.get("/clubs/650/arsenal").data.decode()  # the fixture links to it
@@ -613,7 +613,7 @@ def test_the_paper_is_exported_as_static_pages_and_published_to_cloudflare(site,
 
 
 def test_a_publish_renders_again_only_when_the_archive_changed(site, tmp_path, a_logo):
-    from datetime import datetime, timedelta
+    from datetime import timedelta
 
     from app.services import site_publish
 
@@ -829,3 +829,107 @@ def test_a_story_is_dated_on_its_own_day(site):
             url = story_url(run)
         page = site.test_client().get(url).get_data(as_text=True)
     assert "21 October 2063" in page and "27 October 2063" not in page.split("<article>")[-1].split("</article>")[0]
+
+
+def test_match_commentary_is_public_only_for_an_accepted_replay(site):
+    from app.models import world
+
+    _league(site)
+    pages = site.test_client()
+    with site.app_context():
+        with db.engines[world.BIND].begin() as c:
+            fid = c.exec_driver_sql("select id from fixtures where date = '2063-10-05'").scalar()
+            c.execute(world.WorldMatchReplay.__table__.insert(), {"fixture_id": fid, "status": "accepted"})
+            entries = [
+                {"order": 0, "minute": "Pre", "period": "pre_match", "kind": "build_up", "text": "The scene"},
+                {"order": 2, "minute": "45+2'", "period": "first_half", "kind": "goal", "text": "Second strike",
+                 "side": 0, "score": [2, 0]},
+                {"order": 1, "minute": "45+2'", "period": "first_half", "kind": "goal", "text": "First strike",
+                 "side": 0, "score": [1, 0]},
+                {"order": 3, "minute": "46'", "period": "second_half", "kind": "goal", "text": "<script>Third</script>",
+                 "side": 0, "score": [3, 0]},
+                {"order": 4, "minute": "FT", "period": "summary", "kind": "summary", "text": "Final thoughts"},
+            ]
+            c.execute(world.WorldMatchCommentary.__table__.insert(), {
+                "fixture_id": fid, "format": "fm-archive-commentary/1", "version": "test", "entries": entries,
+            })
+        url = f"/matches/{fid}"
+        html = pages.get(url).get_data(as_text=True)
+        assert 'href="#commentary"' in html and "no detailed report" not in html
+        assert html.index("&lt;script&gt;Third") < html.index("Second strike") < html.index("First strike")
+        assert "The scene" in html and "Final thoughts" in html and ">2–0</b>" in html
+        assert "Key events only" in html and "Oldest first" in html
+        with db.engines[world.BIND].begin() as c:
+            c.exec_driver_sql("update match_replays set status='rejected' where fixture_id=?", (fid,))
+        html = pages.get(url).get_data(as_text=True)
+        assert "As it happened" not in html and "First strike" not in html and "Automated result" in html and 'class="desk-plot"' not in html
+
+
+def test_shootout_shows_kick_score_separately_from_match_score(site):
+    from flask import render_template
+
+    log = {"aggregate": "Level on aggregate", "updates": [
+        {"minute": "Pens", "kind": "penalty_kick", "side": 1, "text": "Converted.", "score": [1, 1], "penalties": [3, 4]},
+    ]}
+    with site.test_request_context():
+        html = render_template("public/_commentary.html", page={"commentary": log}, g={"away": {"name": "Visitors"},
+                                                                                       "home": {"name": "Hosts"}})
+    assert "Level on aggregate" in html and "Visitors" in html and ">3–4</b>" in html and ">1–1</b>" not in html
+
+
+def test_old_commentary_groups_ambiguous_subs_and_matches_unique_positions():
+    from app.public.football import _legacy_changes
+
+    def player(name, pos, on):
+        return dict(name=name, end_position=pos, minute_on=54 if on else 0, minute_off=0 if on else 54, red_cards=0)
+
+    squad = {"starters": [player("A", "DM", False), player("B", "D (R)", False), player("C", "DM", False)],
+             "subs": [player("X", "DM", True), player("Y", "DM", True), player("Z", "D (R)", True)]}
+    event = dict(kind="substitution", side=1, minute="54'", text="Wrong")
+    other = dict(event, side=0, text="Other team")
+    result = list(_legacy_changes([event, other, event, event], [{}, squad]))
+    assert len(result) == 2 and result[1] == other
+    assert "Z replaces B (right-back)" in result[0]["text"]
+    assert "On (defensive midfielder) — X, Y." in result[0]["text"]
+    assert "Off — A, C." in result[0]["text"]
+
+
+def test_goal_maps_are_chronological_and_safe_to_embed(site):
+    from flask import render_template
+
+    def goal(order):
+        return {"order": order, "kind": "goal", "side": 1, "minute": f"{order}'", "score": [0, order],
+                "text": "Finish", "goal_map": {"steps": [{"kind": "shot", "name": "</script><b>test</b>",
+                                                         "a": [100, 1], "b": [106, 0], "number": 7}],
+                                               "length": 105, "width": 68}}
+
+    log = {"updates": [goal(2), goal(1)]}
+    with site.test_request_context():
+        html = render_template("public/_commentary.html", page={"commentary": log},
+                               g={"away": {"name": "Visitors"}, "home": {"name": "Hosts"}})
+    assert html.index('data-goal="1"') < html.index('data-goal="2"')
+    assert html.count('href="#goal-maps"') == 2 and '</script><b>test' not in html
+
+
+def test_live_match_without_header_and_without_article(site):
+    from app.models import world
+    from tests.test_story_leads import _match_player
+
+    _league(site)
+    with site.app_context(), db.engines[world.BIND].begin() as c:
+        fid = c.exec_driver_sql("select id from fixtures where date='2063-10-05'").scalar()
+        for side, team in enumerate((630, 662)):
+            c.execute(world.WorldMatchTeam.__table__.insert(), dict(
+                fixture_id=fid, side=side, team_uid=team, squad=12, passes=300, passes_completed=200,
+                corners=1, woodwork=2, clear_cut_chances=0, fouls=8, yellow_cards=1, red_cards=0, as_of=date(2063, 10, 6)))
+            c.execute(world.WorldMatchPlayer.__table__.insert(), [
+                _match_player(fid, side, i, 100 + side * 20 + i, 7.4, shots=1, booked_minute=62 if i == 2 else 0,
+                              start_position="M (C)" if i < 11 else None)
+                for i in range(12)])
+        c.execute(world.WorldGoal.__table__.insert(), dict(fixture_id=fid, seq=0, minute=45, added_time=2,
+                                                            side=0, kind=2, scorer_uid=100))
+    page = site.test_client().get(f"/matches/{fid}").data.decode()
+    assert page.count('class="pl ') == 22
+    assert "Match stats" in page and "Woodwork" in page and "Estimated possession" in page
+    assert "Penalty scored" in page and "45+2′" in page and "Yellow card" in page
+    assert "no detailed report" not in page and 'id="commentary"' not in page

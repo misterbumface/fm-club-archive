@@ -1,0 +1,19 @@
+<script>
+(() => {
+  const panel = document.currentScript.previousElementSibling;
+  const decades = panel.querySelectorAll('.decade:enabled');
+  for (const button of decades) button.addEventListener('click', () => {
+    for (const entry of decades) {
+      entry.setAttribute('aria-pressed', String(entry === button));
+      document.getElementById(entry.getAttribute('aria-controls')).hidden = entry !== button;
+    }
+  });
+  for (const button of panel.querySelectorAll('.chapter-index button')) {
+    button.addEventListener('click', () => {
+      const chapter = document.getElementById(button.getAttribute('aria-controls'));
+      chapter.focus({preventScroll:true});
+      chapter.scrollIntoView({block:'start'});
+    });
+  }
+})();
+</script>

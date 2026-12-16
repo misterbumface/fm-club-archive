@@ -1,5 +1,7 @@
 # Step 5: stories on the world database
 
+Current guide · [Club story format for writers](club-timeline.md)
+
 Status: approved and built, 15 October 2026. Step 5 of `docs/rewrite-plan.md`. It follows the way the
 player bios work (`docs/player-bios-plan.md`): a notebook of save facts, a writer with a
 checked prompt, and a table keyed by FM ids in the main database.

@@ -1,0 +1,48 @@
+<div class="role-picks">
+<label>Recorded role<select name="role" form="choices" onchange="document.getElementById('choices').requestSubmit()">
+<option value="">All roles</option>{% for name in roles %}<option {{ 'selected' if name==role }}>{{ name }}</option>{% endfor %}</select></label>
+<label>Opening duty<select name="duty" form="choices" onchange="document.getElementById('choices').requestSubmit()">
+<option value="">All duties</option>{% for name in ['Defend','Support','Attack','Automatic','Unknown'] %}<option {{ 'selected' if name==duty }}>{{ name }}</option>{% endfor %}</select></label>
+<p class="context">Roles recorded in <b>{{ known }} of {{ coverage }}</b> appearances with minutes.</p>
+</div>
+{% if rows %}
+{% set first=rows[0] %}
+<section class="spot">
+<div class="star">{% set photo=face_url(first.uid) %}{% if photo %}<img src="{{ photo }}" alt="">{% else %}<i>01</i>{% endif %}
+<div><small>№ 1 · {{ '%.1f'|format(first.score) }} / 100</small>
+<h2><a href="{{ url_for('world.person',uid=first.uid) }}">{{ first.name }}</a></h2>
+{{ first.club }} · {{ first.starts }} starts · {{ first.minutes }} minutes<br>
+{{ first.competition }}</div></div>
+<table><thead><tr><th>Role · duty</th><th>Minutes</th><th>Weight</th><th>Score</th></tr></thead><tbody>
+{% for part in first.parts if part.score is defined %}<tr><td>{{ part.role }} · {{ part.duty or 'Unknown' }}</td>
+<td>{{ part.minutes }}</td><td>{{ '%.1f'|format(100*part.minutes/first.minutes) }}%</td><td>{{ '%.1f'|format(part.score) }}</td></tr>{% endfor %}
+</tbody></table></section>
+{% endif %}
+<p class="context"><b>Minutes-weighted score</b> · {{ minimum }} minutes across the selected assignments. {% if local_only %}Scores use local peers only.{% else %}Scores use leading-league peers.{% endif %} Season averages come from verified FM league records where available. ≈ marks a match report estimate. FM ranks come from the season board of {{ fm_pool }} players for this position and competition, independent of role filters. Season ratings carry no weight in our score.</p>
+<details><summary>How the ratings work</summary>
+<p>Each club and league gets one row per player. Each recorded role and matching opening duty is evaluated separately at its position. Unknown duties stay separate. Missing roles are excluded. The score is the sum of each role score times its minutes, divided by total scored minutes. Select All positions to include switches across the pitch. Filters narrow the sample before the minimum is applied.</p>
+<p>We average the measure percentiles, then rank that average against peers doing the same job. This keeps roles with different numbers of measures on a common scale. Starts and substitute minutes count. We use the opening position for starters and the recorded final position for substitutes. Each measure uses its own covered minutes and receives proportionally less weight for incomplete coverage. A verified league total fills a gap only when all missing observations belong to the same sample. Offsides and possession losses per 100 attempted passes score higher for lower rates. These two measures, fouls drawn and sprints each get a quarter of the usual weight. Counts are per 90, percentages use total attempts and undefined percentages are omitted. Goalkeepers need {{ min_shots }} measured shots on target combined. Their measure is expected goals on target minus conceded, per 100 faced. Small samples can swing sharply.</p>
+<p>Reference groups start with the role and duty. Below 20 qualifying spells we widen to the role across duties, then the position. With fewer than five peers a score is unavailable. Elite figures are medians for the top tenth of the leading group, including ties, and require 20 spells. The reference leagues are {{ reference|map(attribute='name')|join(', ') }}.</p>
+<p>For estimates we use league ratings rounded to tenths before averaging. Substitute appearances shorter than 15 minutes are omitted as an approximation. The season includes other roles and can span a different period from the selected window.</p></details>
+{% if rows or provisional %}
+<div class="browse"><h2>{{ positions[position][0] }} <span id="matches">{{ total }}</span></h2><input id="filter" type="search" placeholder="Find player, club or role" aria-label="Filter rankings"></div>
+<div class="scroll"><table class="ranking assignments"><thead><tr>
+{% for label in ['Rank','Player','Starts','Minutes','Role breakdown','FM season avg','Score'] %}<th>{% if loop.index0==4 %}{{ label }}{% else %}<button data-index="{{ loop.index0 }}">{{ label }} <span>{{ '↓' if loop.last else '↕' }}</span></button>{% endif %}</th>{% endfor %}
+</tr></thead><tbody>
+{% for r in rows + provisional %}
+<tr data-search="{{ r.name }} {{ r.club }} {{ r.competition }} {% for p in r.parts %}{{ p.role }} {{ p.duty or 'Unknown' }} {% endfor %}"><td>{{ r.rank|default('—') }}</td>
+<td>{{ m.person(r.uid,r.name) }}<div><a href="{{ url_for('world.club',uid=r.team) }}">{{ r.club }}</a> · {{ r.competition }}</div></td>
+<td>{{ r.starts }}</td><td>{{ r.minutes }}</td>
+<td><details><summary>{{ r.parts[0].role }} · {{ r.parts[0].duty or 'Unknown' }}{% if r.parts|length > 1 %} + {{ r.parts|length - 1 }}{% endif %}</summary>
+{% for part in r.parts %}<p><strong>{{ part.role }} · {{ part.duty or 'Duty unknown' }}</strong><br>
+{{ part.minutes }} min · {{ part.shots }} {{ 'faced' if part.position=='keeper' else 'shots' }}
+{% if part.score is defined %} · {{ '%.1f'|format(part.score) }} pts · {{ '%.1f'|format(100*part.minutes/r.minutes) }}% weight<br>
+Measure average {{ '%.1f'|format(part.metric_average) }} · ranked against {{ part.score_peers }} · {{ part.score_pool }}<br>Elite reference · {{ part.benchmark }} ({{ part.peers }})
+{% else %} · Unscored{% endif %}
+{% for key in part.metrics %}<br>{{ labels[key] }} · {{ '%.2f'|format(part[key]) if part[key] is not none else '—' }}{% if key in part.recovered %} · FM league record{% endif %}{% if part.covered[key] < part.minutes %} · {{ part.covered[key] }} min{% endif %}{% if key in part.get('percentiles',{}) %} · percentile {{ '%.0f'|format(part.percentiles[key]) }}{% endif %}{% if part.score is defined and part.bench.get(key,{}).get('elite') is not none %} / elite {{ '%.2f'|format(part.bench[key].elite) }}{% endif %}{% endfor %}</p>{% endfor %}
+</details></td>
+<td data-value="{{ r.season_avg or -1 }}" title="{{ r.rated_games }} rated appearances · {{ 'FM record' if r.fm_verified else 'Estimated' }}">{% if r.season_avg and not r.fm_verified %}≈ {% endif %}{{ '%.2f'|format(r.season_avg) if r.season_avg else '—' }}{% if r.fm_rank %}<div>#{{ r.fm_rank }} · {{ r.season_minutes }} min</div>{% endif %}</td>
+<td data-value="{{ r.score|default(-1) }}">{% if r.rank %}<b>{{ '%.1f'|format(r.score) }}</b>{% else %}{{ 'Below minimum' if r.minutes < minimum else 'Unranked' }}{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}

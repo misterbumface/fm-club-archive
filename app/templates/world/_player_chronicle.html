@@ -1,0 +1,87 @@
+<div class="chronicle player-chronicle">
+{% if player_seasons %}
+  {% set peak = player_seasons|max(attribute='apps') %}
+  <section class="vault" aria-label="Career timeline">
+    <header>
+      <div><div class="folio">{{ p.name }} &nbsp; / &nbsp; League appearances</div>
+      <h2>{{ player_seasons|length }} season{{ 's' if player_seasons|length != 1 }}</h2></div>
+      <div class="vault-note">◆ Honours &nbsp; · &nbsp; Select a starting year</div>
+    </header>
+    <div class="decade-scroll"><div class="decades">
+    {% for s in player_seasons %}
+      <button type="button" class="decade" aria-controls="season-card-{{ s.year }}" aria-pressed="{{ 'true' if s == peak else 'false' }}">
+        <span>{{ s.apps }}{% if s.cups %}<sup title="{{ s.cups }} honours" style="color:var(--brass)">◆</sup>{% endif %}</span><i style="height:{{ (78 * s.apps / (peak.apps or 1))|round|int }}px"></i>{{ s.year }}
+      </button>
+    {% endfor %}
+    </div></div>
+    <div aria-live="polite">
+    {% for s in player_seasons %}
+      <div class="haul" id="season-card-{{ s.year }}" {% if s != peak %}hidden{% endif %}>
+        <div class="haul-date">{{ s.year }}<small>Season start</small></div>
+        <div class="haul-list">
+        {% for r in s.rows %}
+          {% set team = teams.get(r.team_uid) %}
+          <div class="haul-item">
+            {% if team and crest_url(team) %}<img loading="lazy" src="{{ crest_url(team) }}" alt="">{% endif %}
+            <div>{% if team %}<a href="{{ m.team_href(r.team_uid, team, r.season) }}">{{ team.name }} ↗</a>{% else %}Club record{% endif %}
+              <small>League · {{ r.apps }} game{{ "s" if r.apps != 1 }} · {{ r.goals }} goal{{ "s" if r.goals != 1 }} · {{ r.assists }} assist{{ "s" if r.assists != 1 }}</small>
+              {% if r.all_apps != r.apps %}<small>All competitions · {{ r.all_apps }} game{{ "s" if r.all_apps != 1 }} · {{ r.all_goals }} goal{{ "s" if r.all_goals != 1 }}</small>{% endif %}
+            </div>
+          </div>
+          {% for cup in r.won %}
+          <div class="haul-item">{% if trophy_url(cup) %}<img loading="lazy" src="{{ trophy_url(cup) }}" alt="">{% endif %}
+            <div>{{ m.comp(cup, competitions, short=True) }}<small>Winner</small></div>
+          </div>
+          {% endfor %}
+        {% endfor %}
+        </div>
+      </div>
+    {% endfor %}
+    </div>
+  </section>
+{% endif %}
+{% if bio_sections or lead %}
+  <div class="chronicle-intro">
+    <div>
+      {% if picture or wide %}<img class="bio-portrait" loading="lazy" src="{{ picture or wide }}" alt="{{ p.name }}">{% endif %}
+      <div class="folio">Biography{% if bio.game_date %} · {{ bio.game_date.strftime('%-d %b %Y') }}{% endif %}</div>
+      <h2>The story of {{ p.name }}</h2>
+    </div>
+    <div>{% for paragraph in intro %}<p>{{ paragraph }}</p>{% endfor %}</div>
+  </div>
+  {% if bio_sections|length > 1 %}
+  <div class="chapter-index" role="group" aria-label="Jump to chapter">
+    {% for ch in bio_sections %}<button type="button" aria-controls="bio-era-{{ loop.index }}"><b>{{ '%02d'|format(loop.index) }}</b>{{ ch.heading or 'Opening' }}</button>{% endfor %}
+  </div>
+  {% endif %}
+  {% for ch in bio_sections %}
+  <article class="era" id="bio-era-{{ loop.index }}" tabindex="-1">
+    <aside><div class="era-marker">
+      <div class="folio">Chapter {{ '%02d'|format(loop.index) }}</div>
+      {% if ch.stamp %}<div class="era-date">{{ ch.stamp }}</div>{% endif %}
+      {% if ch.club and teams.get(ch.club.uid) %}
+        {% set side = teams[ch.club.uid] %}
+        <a class="cameo" href="{{ m.team_href(ch.club.uid, side) }}">
+          {% if crest_url(side) %}<img loading="lazy" src="{{ crest_url(side) }}" alt="">{% endif %}
+          <strong>{{ side.name }}</strong>
+          <small>{{ ch.club.apps }} league game{{ 's' if ch.club.apps != 1 }} · {{ ch.club.goals }} goal{{ 's' if ch.club.goals != 1 }}</small>
+          {% if ch.club.cups %}<small>{{ ch.club.cups }} {{ 'trophy' if ch.club.cups == 1 else 'trophies' }}</small>{% endif %}
+        </a>
+      {% elif career.totals.national_apps and (ch.international or (p.nationality and p.nationality in ch.heading)) %}
+        <div class="cameo">
+          <strong>{{ p.nation or 'International career' }}</strong>
+          <div class="era-date">{{ career.totals.national_apps }}</div>
+          <small>Senior caps · {{ career.totals.national_goals }} international goal{{ 's' if career.totals.national_goals != 1 }}</small>
+        </div>
+      {% elif loop.first and wide %}
+        <img class="era-ground" loading="lazy" src="{{ wide }}" alt="{{ p.name }}">
+      {% endif %}
+    </div></aside>
+    <div class="era-text">{% if ch.heading %}<h3>{{ ch.heading }}</h3>{% endif %}
+      {% for paragraph in ch.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+    </div>
+  </article>
+  {% endfor %}
+{% else %}<h2>The story of {{ p.name }}</h2>{% endif %}
+</div>
+{% include "world/_timeline_controls.html" %}

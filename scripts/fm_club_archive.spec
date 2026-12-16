@@ -18,6 +18,8 @@ datas = [
 # migrations by file: name them all.
 hiddenimports = collect_submodules("app") + [
     "config",
+    "app.services.archive_research",
+    "app.services.investigations",
     "macapp._version",
     "waitress",
     "webview.platforms.cocoa",

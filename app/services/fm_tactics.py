@@ -41,23 +41,62 @@ DUTY_BITS = 0xE0  # its top three bits; the lower bits of the byte are role bits
 FLUIDITY = {0: "Very Structured", 1: "Structured", 2: "Flexible", 3: "Fluid", 4: "Very Fluid"}
 MENTALITY = {1: "Very Defensive", 2: "Defensive", 3: "Cautious", 4: "Balanced", 5: "Positive", 6: "Attacking", 7: "Very Attacking"}
 STYLES = {"TIKI": "Tiki-Taka", "GEGE": "Gegenpress", "NULL": None}
-# The role bit, as "mask byte.bit". Capitalised names are proven by the user's screens; the lower-case ones are only known
-# by the position they appear in, and carry their key for the day a screen names them.
+# Harness Formation masks use the same bit numbers as the recent-games role byte.
 ROLES = {
-    "0.01": ("Goalkeeper", "GK"), "1.10": ("Sweeper Keeper", "SK"),
-    "0.02": ("Central Defender", "CD"), "3.01": ("Ball Playing Defender", "BPD"), "3.20": ("centre-back (role 3.20)", "DC"),
-    "0.04": ("Full Back", "FB"), "0.08": ("Wing Back", "WB"), "6.10": ("Inverted Full Back", "IFB"),
-    "5.10": ("full-back (role 5.10)", "FB"), "4.40": ("wing-back (role 4.40)", "WB"),
-    "0.10": ("Defensive Midfielder", "DM"), "4.02": ("Anchor", "A"), "4.08": ("defensive midfielder (role 4.08)", "DM"),
-    "4.80": ("deep midfielder (role 4.80)", "DM"), "6.04": ("Segundo Volante", "VOL"), "1.80": ("Deep Lying Playmaker", "DLP"),
-    "0.20": ("Central Midfielder", "CM"), "3.10": ("central midfielder (role 3.10)", "MC"),
-    "5.80": ("central midfielder (role 5.80)", "MC"), "5.40": ("central midfielder (role 5.40)", "MC"),
-    "1.02": ("Attacking Midfielder", "AM"), "2.02": ("Advanced Playmaker", "AP"), "5.02": ("attacking midfielder (role 5.02)", "AMC"),
-    "4.20": ("attacking midfielder (role 4.20)", "AMC"),
-    "3.08": ("Inside Forward", "IF"), "0.80": ("Winger", "W"), "6.02": ("Inverted Winger", "IW"),
-    "1.04": ("Deep Lying Forward", "DLF"), "1.08": ("Advanced Forward", "AF"), "3.80": ("striker (role 3.80)", "ST"),
-    "4.01": ("forward (role 4.01)", "ST"), "5.01": ("striker (role 5.01)", "ST"),
+    "0.01": ("Goalkeeper", "GK"),
+    "0.02": ("Central Defender", "CD"),
+    "0.04": ("Full Back", "FB"),
+    "0.08": ("Wing Back", "WB"),
+    "0.10": ("Defensive Midfielder", "DM"),
+    "0.20": ("Central Midfielder", "CM"),
+    "0.40": ("Wide Midfielder", "WM"),
+    "0.80": ("Winger", "W"),
+    "1.02": ("Attacking Midfielder", "AM"),
+    "1.04": ("Deep Lying Forward", "DLF"),
+    "1.08": ("Advanced Forward", "AF"),
+    "1.10": ("Sweeper Keeper", "SK"),
+    "1.40": ("Libero", "L"),
+    "1.80": ("Deep Lying Playmaker", "DLP"),
+    "2.01": ("Box to Box Midfielder", "BBM"),
+    "2.02": ("Advanced Playmaker", "AP"),
+    "2.04": ("Target Forward", "TF"),
+    "2.08": ("Poacher", "P"),
+    "2.10": ("Complete Forward", "CF"),
+    "3.01": ("Ball Playing Defender", "BPD"),
+    "3.08": ("Inside Forward", "IF"),
+    "3.10": ("Ball Winning Midfielder", "BWM"),
+    "3.20": ("No Nonsense Centre Back", "NCB"),
+    "3.40": ("Defensive Winger", "DW"),
+    "3.80": ("Pressing Forward", "PF"),
+    "4.01": ("Trequartista", "T"),
+    "4.02": ("Anchor", "A"),
+    "4.08": ("Half Back", "HB"),
+    "4.10": ("No Nonsense Full Back", "NFB"),
+    "4.20": ("Enganche", "EG"),
+    "4.40": ("Complete Wing Back", "CWB"),
+    "4.80": ("Regista", "R"),
+    "5.01": ("False Nine", "F9"),
+    "5.02": ("Shadow Striker", "SS"),
+    "5.04": ("Wide Target Forward", "WTF"),
+    "5.08": ("Wide Playmaker", "WP"),
+    "5.10": ("Inverted Wing Back", "IWB"),
+    "5.20": ("Raumdeuter", "RMD"),
+    "5.40": ("Roaming Playmaker", "RPM"),
+    "5.80": ("Mezzala", "MEZ"),
+    "6.01": ("Carrilero", "CAR"),
+    "6.02": ("Inverted Winger", "IW"),
+    "6.04": ("Segundo Volante", "VOL"),
+    "6.08": ("Wide Centre Back", "WCB"),
+    "6.10": ("Inverted Full Back", "IFB"),
 }
+
+
+def role_name(bit):
+    if bit is None or not 0 <= bit < 64:
+        return None
+    return ROLES.get(f"{bit // 8}.{1 << (bit % 8):02x}", (None,))[0]
+
+
 PRESETS = {"4-4-2", "4-3-3 DM Wide", "4-4-2 Diamond Narrow", "4-3-2-1 DM AM Narrow", "4-2-4 DM Wide", "4-2-3-1 DM AM Wide",
            "5-3-2 DM WB", "5-2-3 DM Wide", "4-2-2-2 DM AM Narrow", "5-2-2-1 DM AM", "5-2-1-2 DM AM"}
 SLOTS = 11
@@ -126,6 +165,16 @@ def _slot(record: bytes) -> TacticSlot | None:
     mask = record[4:12]
     if bits == 0 or bits & (bits - 1) or bits >= 1 << len(POSITIONS) or side not in (0, 0x10, 0x20) or record[12] != 1:
         return None
+    # Central defenders also occur with bit 26. The precise duty is unverified.
+    if bits == 16 and int.from_bytes(mask, "little") == (1 << 26) | 2:
+        return TacticSlot("D (C)", SIDES.get(side), None, "0.02", ROLES["0.02"][0])
+    if mask[4] & 4 and not mask[2] & DUTY_BITS:
+        role = int.from_bytes(mask, "little") ^ (1 << 34)
+        if role.bit_count() != 1:
+            return None
+        index = role.bit_length() - 1
+        key = f"{index // 8}.{1 << (index % 8):02x}"
+        return TacticSlot(POSITIONS[bits.bit_length() - 1], SIDES.get(side), "Automatic", key, ROLES.get(key, (None,))[0])
     duty = mask[DUTY_BYTE] & DUTY_BITS
     if duty not in DUTIES:
         return None
@@ -149,7 +198,7 @@ def _read_block(block: bytes) -> Tactic | None:
     name = block[12:12 + length].decode("utf-8", "replace")
     after = 12 + length
     tag = _TAG.search(block, after, after + _HEAD_FIXED + _MAX_NAME + 12)
-    if tag is None:
+    if tag is None or after + 15 >= len(block):
         return None
     style_length = struct.unpack_from("<I", block, tag.start() - 4)[0] if tag.start() - 4 >= after else 0
     custom = block[tag.start() - style_length:tag.start()].decode("utf-8", "replace") if 0 < style_length <= _MAX_NAME else ""
@@ -162,9 +211,9 @@ def _read_block(block: bytes) -> Tactic | None:
         slot = _slot(record)
         if slot is None:
             break
-        if record[13] != 1:  # a personalised record switched off
-            continue
         if len(tactic.slots) < SLOTS:
+            if record[13] != 1:
+                return None
             tactic.slots.append(slot)
             continue
         if not prefix.endswith(_SLOT_PREFIX) and len(prefix) == 8:
@@ -172,7 +221,7 @@ def _read_block(block: bytes) -> Tactic | None:
             if not 1 <= count <= MAX_PLAYER_RECORDS:
                 break
             person = number
-        if person is not None:
+        if person is not None and record[13] == 1:
             tactic.player_roles.append(PlayerRole(person, slot))
     return tactic if len(tactic.slots) == SLOTS else None
 
@@ -249,3 +298,50 @@ def person_uids_in(match_file: bytes, sorted_known: np.ndarray) -> frozenset[int
         at = np.minimum(np.searchsorted(sorted_known, values), len(sorted_known) - 1)
         found.update(int(v) for v in values[sorted_known[at] == values])
     return frozenset(found)
+
+
+def opening_roles(stream, report, end):
+    """Match the first plan of each PKM manager to the report's exact kick-off slots."""
+    from dataclasses import replace
+    from itertools import islice
+
+    body = stream.find(b"\x09\x08\x18\x02", report.position, end)
+    if body < 0:
+        return report
+    # Active and reserve plan for each side, before any later replay snapshots.
+    heads = [m.start() for m in islice(_HEAD.finditer(stream, body, min(end, body + 160000)), 4)]
+    if len(heads) != 4:
+        return report
+
+    def assign(team, index):
+        block = stream[heads[index]:heads[index + 1]]
+        if len(block) < 12:
+            return team
+        plan = _read_block(block)
+        if not plan:
+            return team
+        slots = {(s.position, s.side): s for s in plan.slots}
+        starters = {}
+        for i, player in enumerate(team.players):
+            bit = player.start_slot
+            if not bit:
+                continue
+            if bit.bit_count() != 1 or bit >= 1 << len(POSITIONS) or player.start_side not in (0, *SIDES):
+                return team
+            starters[i] = POSITIONS[bit.bit_length() - 1], SIDES.get(player.start_side)
+        if len(slots) != SLOTS or len(starters) != SLOTS or set(starters.values()) != set(slots):
+            return team
+        players = list(team.players)
+        for i, key in starters.items():
+            p = players[i]
+            personal = {r.slot for r in plan.player_roles if r.person_number == p.person
+                        and (r.slot.position, r.slot.side) == key}
+            if len(personal) > 1:
+                continue
+            slot = next(iter(personal)) if personal else slots[key]
+            if slot.role:
+                players[i] = replace(p, start_role=slot.role, start_duty=slot.duty,
+                                     start_role_source="personal" if personal else "plan")
+        return replace(team, players=tuple(players))
+
+    return replace(report, home=assign(report.home, 0), away=assign(report.away, 2))

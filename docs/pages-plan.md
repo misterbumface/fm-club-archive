@@ -1,5 +1,7 @@
 # New pages: plan
 
+Current guide · [Profile layouts and timeline navigation](profiles.md)
+
 Status: approved and built, 14 October 2026. The pages live under `/world` (`app/routes/world.py`,
 `app/templates/world/`, queries in `app/services/world_queries.py`, tests in `tests/test_world_pages.py`)
 and move to `/` at the cut-over. Mock-ups with real data: `instance/mockups/` (git-ignored, because they

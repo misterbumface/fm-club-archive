@@ -12,6 +12,8 @@ from datetime import date
 
 from app.services import world_queries as q
 
+from app.services.writer_backgrounds import portrait
+
 COLUMN_NAME = "Away Days"
 COLUMNIST = {"id": None, "name": "Teodor Albescu",
              "persona": "A Romanian travel writer in his fifties who has spent thirty years going to football matches around the world "
@@ -25,6 +27,7 @@ COLUMNIST = {"id": None, "name": "Teodor Albescu",
                       "things, never lists of clichés; a wry eye for the small absurdities of away days; the match as a fan in the stand saw it.",
              "quirks": "Notices the one particular thing in a place: a sign, a smell, a habit of the crowd; tells a day as it went, "
                        "good or bad; never tells two trips the same way."}
+COLUMNIST["background"] = portrait(COLUMNIST["name"])
 TRIPS_REMEMBERED = 6  # the earlier stops the column carries
 NO_RETURN_TRIPS = 8  # the same country is not visited again within this many trips
 NEAR_KM = 1_500  # a stop within this of the last is "near": a train, a bus, a short flight

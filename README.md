@@ -17,10 +17,10 @@ Terminal app once, and after that it is a normal app.
 - **Football Manager 2024 from Steam**, and a save you play.
 - **Python 3.12.** Get the macOS installer from [python.org](https://www.python.org/downloads/macos/)
   (any 3.12 version) and install it like any other app.
-- **An AI writer.** The cheapest is a [DeepSeek](https://platform.deepseek.com/) API key: make an
-  account, add a little credit, and make a key. An [OpenAI](https://platform.openai.com/) key also
-  works. If your Mac has a lot of memory you can use a free local model with
-  [Ollama](https://ollama.com/) instead, but it is slower and writes less good (sic).
+- **An AI writer** for generated text. Choose a local model through oMLX, LM Studio or
+  [Ollama](https://ollama.com/), or use a hosted provider such as
+  [DeepSeek](https://platform.deepseek.com/) or [OpenAI](https://www.openai.com/).
+  The [lazy writer](docs/lazy-writer.md) requires a local Archive texts model.
 - **Optional: graphics packs** for logos, flags, faces and stadiums (see below).
 
 ## Install it
@@ -60,9 +60,20 @@ installed Python 3.12. You can safely run the lines again.
    - **The save:** the save you play.
 3. Click **Create and import**. Reading a save takes two to three minutes. It reads the whole
    world, not just your club.
-4. Open **Settings** and paste your AI key (DeepSeek or OpenAI). The key stays on your Mac.
+4. For local writing, start the model server, open **Settings → Writing** and save an
+   **Archive texts** model. For hosted writing, configure the provider key in **Settings → Keys**.
+   You can browse imported records without generating text.
 
 ## Using it
+
+See the [Archive guide](docs/README.md) for current controls and troubleshooting.
+
+- [Player and club stories](docs/profiles.md) include clickable career seasons, honours by
+  decade and illustrated chapters. Existing stories use the layout automatically.
+- [Lazy writer](docs/lazy-writer.md) offers Off, Idle only and Run now in **Settings → Writing**.
+- [Player rankings](docs/player-rankings.md) explains FM averages, role analysis and the evidence available to Paco.
+- [Newsroom](docs/newsroom.md) explains staff careers, supporter memories and research.
+- [Match centre](docs/replays.md) covers tactical and 3D replays, queues and estimated shot speeds.
 
 - **Play the game as usual and save.** Then, in the app, import the new save. The app shows a
   button when it sees a newer save. Turn on **Automatic** and it does this by itself while it is
@@ -119,7 +130,9 @@ clubs with their squads and seasons, competitions with every edition, matches wi
 Bios, season stories, competition stories and match reports are written by an AI model from
 these facts only, and checked before they are saved.
 
-Every fact comes from the saves; nothing is typed in by hand. The design is in `docs/`:
+Football records come from the saves. Curator text, simulated staff and generated
+interpretations have separate provenance. See the [current guides](docs/README.md).
+The original design plans are in `docs/`:
 `rewrite-plan.md` (the whole rewrite), `pages-plan.md`, `player-bios-plan.md`, `media-plan.md`,
 `stories-plan.md`, `images-plan.md` and `cutover-plan.md`.
 
@@ -161,8 +174,8 @@ export FLASK_APP=run.py
 flask db upgrade                 # creates instance/fm_archive.sqlite3 (a new archive does it on its first start)
 ```
 
-The AI model is chosen on the Settings page. Its API key goes in the git-ignored `.env`
-file (`OPENAI_API_KEY` or `DEEPSEEK_API_KEY`).
+Choose the model in **Settings → Writing**. For hosted development, the git-ignored
+`.env` file can supply `OPENAI_API_KEY` or `DEEPSEEK_API_KEY`. Local writing needs no hosted key.
 
 ### Reading a saved game
 
@@ -221,7 +234,7 @@ the cut-over redirect to the same page without `/world`.
   named cup rounds, finals and top scorers, and the competition story.
 - **Matches** — score, extra time, penalties, goals, crowd, head to head, report and preview.
 - **World Soccer** — the archive's newspaper: issues, articles and story threads.
-- **Settings** — the AI model that writes.
+- **Settings** — writing models, the local background writer, pictures, publishing, archive and replay controls.
 
 Portraits come from the game's face pack first, then the archive's own pictures; missing
 ones can be made on demand with a local Draw Things server (`flask portraits generate UID`,

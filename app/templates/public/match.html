@@ -2,13 +2,14 @@
 {% import "public/_parts.html" as p with context %}
 {% set g = page.game %}
 {% set home_goals, away_goals = g.score.split('-') %}
+{% block page_css %}{% include 'public/_desk.css' %}{% if page.commentary %}{% include "public/_commentary.css" %}{% endif %}{% endblock %}
 {% block title %}{{ g.home.name }} {{ g.score }} {{ g.away.name }} · {{ site_name }}{% endblock %}
 {% block description %}{{ g.competition or 'Match' }}: {{ g.home.name }} {{ g.score }} {{ g.away.name }}, {{ g.date.strftime('%-d %B %Y') }}{% endblock %}
 {% block when %}{{ g.date.strftime('%A %-d %B %Y') }}{% endblock %}
 
 {% macro bench(side) -%}
 {% if side.subs or side.unused %}<ul class="bench">
-  {% for pl in side.subs %}<li><span><span class="no">{{ pl.shirt_number or '' }}</span><a href="{{ player_url(pl.person_uid, pl.name) or '#' }}">{{ pl.name or 'Unknown' }}</a> <span class="muted">↑{{ pl.minute_on }}'</span>{{ ' ⚽' * (pl.goals or 0) }}</span>
+  {% for pl in side.subs %}<li><span><span class="no">{{ pl.shirt_number or '' }}</span><a href="{{ player_url(pl.person_uid, pl.name) or '#' }}">{{ pl.name or 'Unknown' }}</a> {% if pl.minute_on %}<span class="muted">↑{{ pl.minute_on }}'</span>{% endif %}{{ ' ⚽' * (pl.goals or 0) }}</span>
     {% if pl.rating_shown %}<span class="rating {{ 'hi' if pl.rating_shown >= 7.5 }}">{{ '%.1f' % pl.rating_shown }}</span>{% endif %}</li>{% endfor %}
   {% if side.unused %}<li class="muted"><span>Unused: {% for pl in side.unused %}<a href="{{ player_url(pl.person_uid, pl.name) or '#' }}">{{ pl.name or 'Unknown' }}</a>{{ ', ' if not loop.last }}{% endfor %}</span></li>{% endif %}
 </ul>{% endif %}
@@ -26,19 +27,39 @@
   {% if page.goals[0] or page.goals[1] %}<div class="scorers">{% for side in (0, 1) %}<div class="goals">{% for s in page.goals[side] %}<span><a href="{{ player_url(s.uid, s.name) or '#' }}">{{ s.name }}</a> {{ s.when }}</span><br>{% endfor %}</div>{% endfor %}</div>{% endif %}
   <div class="facts">
     {% if page.report and page.report.stadium %}<span>🏟 <b>{{ page.report.stadium }}</b></span>{% endif %}
-    {% if page.fixture.attendance %}<span>Attendance <b>{{ '{:,}'.format(page.fixture.attendance) }}</b></span>{% endif %}
+    {% if page.fixture.attendance %}<span>Attendance <b>{{ '{:,}'.format(page.fixture.attendance) }}</b>{% if page.fixture.away_fans %} ({{ '{:,}'.format(page.fixture.away_fans) }} away){% endif %}</span>{% endif %}
     {% if page.report and page.report.referee_name %}<span>Referee <b>{{ page.report.referee_name }}</b></span>{% endif %}
     {% if page.report and page.report.player_of_the_match %}<span>Player of the Match <b>{{ page.report.player_of_the_match }}</b></span>{% endif %}
   </div>
 </div></section>
 <div class="mtabs"><div class="wrap"><nav>
-  {% if page.text or items %}<a href="#report">Report</a>{% endif %}{% if page.lineups %}<a href="#lineups">Line-ups</a>{% endif %}{% if page.stats %}<a href="#stats">Stats</a>{% endif %}
+  {% if page.desk or page.text or items %}<a href="#report">Report</a>{% endif %}{% if page.commentary %}<a href="#commentary">As it happened</a>{% endif %}{% if page.timeline %}<a href="#timeline">Key events</a>{% endif %}{% if page.lineups or page.recovered %}<a href="#lineups">Line-ups</a>{% endif %}{% if page.stats %}<a href="#stats">Stats</a>{% endif %}
 </nav></div></div>
 {% endblock %}
 {% block body %}
-{% if page.text or items %}<section class="mpart" id="report"><h2>Report</h2>
+{% if not ((page.commentary.updates if page.commentary else [])|selectattr('goal_map','defined')|list) %}
+  {% set fid = page.fixture.id %}
+  {% set standalone = match_reel(fid) %}
+  {% if standalone %}<p><a href="{{ url_for('match_player', fixture_id=fid, key=standalone.key) }}">▶ Watch 3D highlights</a></p>{% endif %}
+{% endif %}
+{% if page.desk or page.text or items %}<section class="mpart" id="report"><h2>Report</h2>
   {% if page.text %}<article class="report">{% if page.text.title %}<h3>{{ page.text.title }}</h3>{% endif %}{{ paragraphs(page.text.body) }}</article>{% endif %}
+  {% with desk=page.desk, commissioned=page.text %}{% include 'public/_desk.html' %}{% endwith %}
   {% if items %}<div class="list">{% for a in items %}<a class="card" href="{{ story_url(a) }}">{{ p.image(a) }}<div><h3>{{ a.headline }}</h3>{% if a.standfirst %}<p>{{ a.standfirst }}</p>{% endif %}{{ p.tag(a) }}</div></a>{% endfor %}</div>{% endif %}
+</section>{% endif %}
+{% if page.timeline %}<section class="mpart" id="timeline"><h2>Key events</h2>
+  <table class="career"><tbody>{% for minute, added, side, label, name, when in page.timeline %}
+    <tr><th scope="row">{{ when }}′</th><td>{{ g.home.name if side == 0 else g.away.name }}</td><td><strong>{{ label }}</strong> · {{ name }}</td></tr>
+  {% endfor %}</tbody></table>
+</section>{% endif %}
+{% if page.recovered %}<section class="mpart" id="lineups"><h2>Starting line-ups</h2>
+  <p class="muted">From the verified replay. Positions and ratings are unavailable.</p>
+  <div class="pitches">{% for team in page.recovered.teams %}<div>
+    <div class="side-head">{{ g.home.name if loop.first else g.away.name }}</div>
+    <ul class="bench">{% for pl in team if pl.name %}<li><a href="{{ player_url(pl.uid, pl.name) or '#' }}">{{ pl.name }}</a></li>{% endfor %}
+    {% set missing = team|rejectattr('name')|list|length %}
+    {% if missing %}<li class="muted">{{ missing }} starter{{ 's' if missing != 1 }} unnamed</li>{% endif %}</ul>
+  </div>{% endfor %}</div>
 </section>{% endif %}
 {% if page.lineups %}<section class="mpart" id="lineups"><h2>Line-ups</h2>
   <div class="pitches">{% for side in page.lineups %}<div>
@@ -52,7 +73,7 @@
     <div class="bar"><i class="h" style="width: {{ st.share }}%"></i><i class="a" style="width: {{ 100 - st.share }}%"></i></div></div>{% endfor %}</div>
 </section>{% endif %}
 {% if page.known %}<section class="mpart" id="known"><h2>The players we know of</h2>
-  <p style="color:var(--muted);font-size:13px">The full report of this match is gone. These are the rows the game kept for the players it follows.</p>
+  <p style="color:var(--muted);font-size:13px">Individual records are available for these players.</p>
   <div class="pitches">{% for side in page.known %}<div>
     <div class="side-head">{% set t = g.home if loop.first else g.away %}{% set c = g.home_crest if loop.first else g.away_crest %}{% if c %}<img class="crest" src="{{ c }}" alt="">{% endif %}{{ t.name }}</div>
     <table class="career"><tr><th>Player</th><th>Min</th><th>Rating</th><th>Goals</th><th>xG</th></tr>
@@ -61,5 +82,6 @@
       {% else %}<td colspan="4" style="color:var(--muted)">{{ r.status_word }}</td>{% endif %}</tr>{% endfor %}</table>
   </div>{% endfor %}</div>
 </section>{% endif %}
-{% if not page.text and not items and not page.lineups and not page.known %}<p style="margin-top:30px">The game kept no detailed report of this match.</p>{% endif %}
+{% if page.commentary %}{% include "public/_commentary.html" %}{% endif %}
+{% if not page.desk and not page.text and not items and not page.lineups and not page.known and not page.commentary and not page.timeline and not page.recovered %}<p style="margin-top:30px">There is no detailed report in the archive yet.</p>{% endif %}
 {% endblock %}

@@ -16,7 +16,7 @@ from datetime import date, timedelta
 
 from flask import current_app
 
-from app.services import world_queries as q
+from app.services import dated_stats, world_queries as q
 
 KINDS = ("result", "record", "form", "place", "fixture", "player_game", "goal_kind", "player_season", "player_age", "player_club",
          "meetings", "title_run", "tie", "goal_minute", "goal_order", "half_time", "clean_sheet", "game_day", "other")
@@ -36,7 +36,7 @@ PROMPT = (
     "fields. A hard fact is a result, a win, draw or defeat, a team's record or run, a place or points in a table, a "
     "player's numbers in a game (goals, assists, passes, tackles...), an age, a player's games or goals for a club, past "
     "meetings between two clubs, or any other fact with a number, a date or a count (a title count, 'first since 2058'). "
-    "Leave out colour and opinion, which no archive records: how a goal was scored, a mood, a quote, a description. "
+    "Leave football opinions, metaphors, predictions and verdicts alone. Extract checkable facts inside them separately. "
     "When the notebook has the_columnist, the article is his column: 'I', 'me' and 'my' are that man, so write his name "
     "in the claim's player field (23 Nov 2026: the pundits). "
     'Answer with JSON: {"claims": [{"sentence": "...", "kind": "...", ...}]}. "sentence" is the sentence that makes the '
@@ -83,6 +83,14 @@ PROMPT = (
     '"Sunday"), when ("past" or "future"). "On Wednesday, Napoli went to Cluj" is team Napoli, weekday Wednesday, past.\n'
     '- "title_run": league titles won in a row. team, won_in_a_row (the titles already won one after another up to now; '
     '"on course for a 42nd title in a row" is 41).\n'
+    '- "pressure": only a specific unsupported report of a decision, statement or action by a person or group. '
+    'For example, the board issued an ultimatum or supporters booed. Set in_notebook to false only after checking '
+    'the evidence. Never flag perceived mood, analysis, predictions, metaphors, tactical pressure, a writer calling form ominous, '
+    'a result a reprieve or a season a disaster. No demand for proof of opinions.\n'
+    '- "calendar": only an unsupported factual milestone (first, last, only, first since). '
+    'Skip intentions and predictions. Check dated results and scope.\n'
+    'Keep team age groups, competition and period exact. Never map last season or one week to player_season. '
+    'Never infer dates from weekdays. Report a numerical points gap even when the target is a position.\n'
     '- "other": any other hard fact. in_notebook: true when the notebook gives this fact, false when it does not.\n'
     "List each fact once. When the article has no hard fact, answer {\"claims\": []}."
 )
@@ -100,6 +108,25 @@ class Finding:
     truth: str = ""
 
 
+# A model label alone cannot turn colour into a factual claim.
+REACTION = re.compile(
+    r"\b(?:fans|supporters|crowd|entire city|board|directors|owners|players|dressing room|dressing-room|"
+    r"manager|coach|chairman|scouts|squad|club)\b[^.!?\n]{0,65}?\b(?:booed|jeered|chanted|protested|"
+    r"walked out|demanded|called for|issued|threatened|held a meeting|voted|decided|confirmed|admitted|"
+    r"said|told|insisted|refused|gave .{1,30} an ultimatum)\b", re.I)
+
+
+def attributable(kind, sentence, claim):
+    if claim.get("in_notebook") is True or re.search(
+            r"\b(?:could|might|would|will|should|may|perhaps|if|expect|predict|seems?|looks?|appears?)\b", sentence, re.I):
+        return False
+    if kind == "pressure":
+        return bool(REACTION.search(sentence))
+    return bool(re.search(r"\b(?:first|only|last|unbeaten since|winless since)\b", sentence, re.I)
+                and re.search(r"\b(?:win|victory|defeat|loss|draw|won|lost|unbeaten|winless)\b",sentence,re.I)
+                and not re.search(r"\b(?:seeking|chasing|searching for|looking for|hoping for)\b", sentence, re.I))
+
+
 class Checker:
     """The claims of one article, checked in the archive as it stood on ``until``; ``game`` is the fixture it reports."""
 
@@ -112,6 +139,12 @@ class Checker:
     def check(self, claim: dict) -> Finding:
         kind = str(claim.get("kind") or "")
         sentence = str(claim.get("sentence") or "").strip()
+        if kind in ("pressure", "calendar"):
+            if not attributable(kind, sentence, claim):
+                return Finding(sentence, claim, "unknown")
+            reason = ("Remove the unverified attribution. Keep the writer's own judgement."
+                      if kind == "pressure" else "Remove the unverified calendar milestone and give a dated result.")
+            return Finding(sentence, claim, "unsupported", reason)
         try:
             verdict, truth = getattr(self, f"_{kind}")(claim) if kind in KINDS else ("unknown", "")
         except (TypeError, ValueError, KeyError):
@@ -245,6 +278,10 @@ class Checker:
         if not person:
             return "unknown", ""
         rows = q._rows(self.c, f"select {stat} value from player_games where person_uid = :p and fixture_id = :f", p=person, f=self.game["id"])
+        if not rows and stat != "minutes":
+            column = "goals_conceded" if stat=="conceded" else stat
+            rows = q._rows(self.c, f"select {column} value from match_players where person_uid=:p and fixture_id=:f and played=1",
+                           p=person,f=self.game["id"])
         if not rows or rows[0]["value"] is None:
             return "unknown", ""
         real, told = rows[0]["value"], claim["value"]
@@ -296,23 +333,14 @@ class Checker:
         person = self.archive.person(str(claim.get("player") or ""), claim.get("team"))
         if not person:
             return "unknown", ""
-        rows = q._rows(self.c, "select kind, sum(starts + substitute_appearances) appearances, sum(goals) goals, sum(assists) assists "
-                               f"from player_seasons where person_uid = :p and season_start = :s and kind in ({CLUB_KINDS}) group by kind", p=person, s=self.w.season)
+        rows = [r for r in dated_stats.player_rows(self.c,person,self.until) or [] if r["season_start"]==self.w.season]
         if not rows:
             return "unknown", ""
-        league = dict(next((r for r in rows if r["kind"] == 1), {"appearances": 0, "goals": 0, "assists": 0}))
-        every = {k: sum(r[k] or 0 for r in rows) for k in ("appearances", "goals", "assists")}
-        # the totals are the last save's: the games after the article's day come off
-        leagues = ",".join(str(u) for u, c in self.w.competitions.items() if c.get("scope") == "league") or "0"
-        club = ",".join(str(u) for u, c in self.w.competitions.items() if c.get("scope") in CLUB_SCOPES) or "0"
-        for r in q._rows(self.c, f"select competition_uid in ({leagues}) in_league, count(*) appearances, sum(goals) goals, sum(assists) assists "
-                                 f"from player_games where person_uid = :p and played_on > :d and played_on >= :s and minutes > 0 "
-                                 f"and competition_uid in ({club}) group by 1",
-                         p=person, d=str(self.until), s=f"{self.w.season}-07-01"):
-            for k in ("appearances", "goals", "assists"):
-                every[k] -= r[k] or 0
-                if r["in_league"]:
-                    league[k] -= r[k] or 0
+        def totals(lines):
+            return dict(appearances=sum(r["starts"]+r["substitute_appearances"] for r in lines),
+                        goals=sum(r["goals"] for r in lines),assists=sum(r["assists"] for r in lines))
+        league = totals([r for r in rows if r["kind"]==1])
+        every = totals(rows)
         scope = str(claim.get("competition") or "").lower()
         allowed = lambda k: {league[k]} if scope == "league" else {every[k]} if scope == "all" else {league[k], every[k]}  # noqa: E731
         wrong = [f"{claim[k]} {k}" for k in ("appearances", "goals", "assists")
@@ -339,13 +367,11 @@ class Checker:
         club = self._team(claim.get("club"))
         if not person or not club:
             return "unknown", ""
-        rows = q._rows(self.c, "select kind, sum(starts + substitute_appearances) games, sum(goals) goals from player_seasons "
-                               f"where person_uid = :p and team_uid = :t and kind in ({CLUB_KINDS}) and season_start <= :s group by kind",
-                       p=person, t=club, s=self.w.season)
+        rows = [r for r in dated_stats.player_rows(self.c,person,self.until) or [] if r["team_uid"]==club]
         if not rows:
             return "unknown", ""
-        league = next((r for r in rows if r["kind"] == 1), {"games": 0, "goals": 0})
-        every = {"games": sum(r["games"] or 0 for r in rows), "goals": sum(r["goals"] or 0 for r in rows)}
+        league = next(iter(dated_stats.spells([r for r in rows if r["kind"]==1])),{"games":0,"goals":0})
+        every = dated_stats.spells(rows)[0]
         wrong = []
         for field, key in (("appearances", "games"), ("goals", "goals")):
             told = claim.get(field)
@@ -463,7 +489,13 @@ class Checker:
 
     def _goal_order(self, claim):
         order, score = str(claim.get("order") or "").lower(), str(claim.get("score_after") or "").replace(" ", "")
-        if order not in GOAL_ORDER and not re.fullmatch(r"\d+-\d+", score):
+        # Increasing an existing lead is different from taking the lead.
+        words = str(claim.get("sentence") or "")
+        if order == "lead" and re.search(r"\b(?:doubled|extended|increased) (?:their|the|his side.s) (?:lead|advantage)\b",words,re.I):
+            order = "doubled" if "doubled" in words.lower() else "extended"
+        if order == "lead" and re.search(r"\b(?:added|scored|grabbed) (?:a|the|their) third\b",words,re.I):
+            order = "third"
+        if order not in (*GOAL_ORDER,"doubled","extended","third") and not re.fullmatch(r"\d+-\d+", score):
             return "unknown", ""
         game = self._run_of_goals(claim)
         if game is None:
@@ -478,7 +510,8 @@ class Checker:
             if score and f"{m1}-{t1}" != score:
                 return False
             return {"opened": i == 0, "equaliser": m1 == t1, "pulled_back": m0 < t0 and m1 < t1,
-                    "lead": m0 <= t0 and m1 > t1}.get(order, True)
+                    "lead": m0 <= t0 and m1 > t1, "extended": m0 > t0,
+                    "doubled": m0 - t0 == 1, "third": m1 == 3}.get(order, True)
 
         if any(g["ours"] and (person is None or g["scorer_uid"] == person) and fits(i, g) for i, g in enumerate(run)):
             return "right", ""
@@ -721,11 +754,13 @@ def fix_note(findings: list[Finding]) -> str:
     """What the writer is told: each sentence, and the truth or that it goes."""
     lines = []
     for f in findings:
-        if f.verdict == "wrong":
+        if f.verdict == "unsupported" and f.truth:
+            lines.append(f'"{f.sentence}" lacks support. {f.truth}')
+        elif f.verdict == "wrong":
             lines.append(f'"{f.sentence}" is wrong. The archive: {f.truth}. Correct it with these facts, or cut the claim.')
         else:
             lines.append(f'"{f.sentence}": neither the notebook nor the archive gives this fact. Cut it; keep the rest of the paragraph.')
-    return ("The paper's fact checker compared your article with the archive. Change only these sentences and leave the "
+    return ("The paper's fact checker compared your article with the archive. Preserve the writer’s opinions, voice and predictions. Correct only the disputed facts in these sentences and leave the "
             "rest as it is:\n" + "\n".join(lines))
 
 

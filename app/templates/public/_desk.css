@@ -1,0 +1,24 @@
+.desk-copy {--line0:#087557;--line1:#b65516;max-width:740px;margin:12px auto 28px;font-size:17px;line-height:1.65;overflow-wrap:anywhere}
+.match-centre .desk-copy {padding:clamp(16px,4vw,36px);background:var(--surface);border:1px solid #82735133;border-radius:12px}
+.desk-alt {margin:20px auto;max-width:820px}.desk-alt summary {cursor:pointer;font-weight:bold;padding:10px 0}
+.desk-copy header,.desk-copy small,.desk-axis {font:600 12px/1.5 var(--sans,Arial,sans-serif);letter-spacing:.04em}
+.desk-copy header span,.desk-star small {text-transform:uppercase;letter-spacing:.12em}
+.desk-copy header {border-left:4px solid var(--yellow,#ffd230);padding-left:9px}
+.desk-copy h3 {font-size:clamp(26px,3vw,37px);letter-spacing:-.03em;line-height:1.13;margin:14px 0}
+.desk-copy p {margin:0 0 17px}.desk-copy .desk-lead {font-weight:650;font-size:1.08em;line-height:1.5;margin-bottom:24px}
+.desk-score,.desk-star,.desk-legend,.desk-axis,.desk-inspect {display:flex;align-items:center;gap:10px;font-family:var(--sans,Arial,sans-serif);font-variant-numeric:tabular-nums}
+.desk-score {border-top:1px solid #78857a42;padding:14px 0 8px;font-size:14px;font-weight:bold}
+.desk-score b {background:#142c26;color:white;padding:2px 10px;border-radius:3px}
+.desk-copy button {cursor:pointer;color:inherit;font:700 13px var(--sans,Arial,sans-serif);border:1px solid #76807866;background:transparent;padding:7px 12px;border-radius:4px}
+.desk-score button {margin-left:auto}.desk-copy button:hover,.desk-copy button[aria-expanded=true] {background:var(--yellow,#ffd230);color:#15211b}
+.desk-star {justify-content:space-between;padding:18px 22px;background:#112d26;color:#fff;border-left:5px solid var(--yellow,#ffd230);font-size:14px;margin:24px 0}
+.desk-star strong {display:block;font-size:22px;line-height:1.4}.desk-star b {font-size:28px;color:#ffdd79}
+.desk-plot {margin:26px 0 8px;border-top:2px solid currentColor;padding-top:12px}
+.desk-plot figcaption {font-size:20px;font-weight:bold}.desk-legend {flex-wrap:wrap;font-size:14px;margin:12px 0;justify-content:space-between}
+.desk-legend span {border-left:5px solid var(--line0);padding-left:7px}.desk-legend span+span {border-color:var(--line1)}
+.desk-plot svg {display:block;height:clamp(115px,21vw,172px);width:100%;overflow:visible;cursor:crosshair}
+.desk-axis {position:relative;justify-content:space-between}.desk-axis span:nth-child(2) {position:absolute;transform:translateX(-50%)}
+.desk-inspect {margin-top:12px;text-align:center;justify-content:space-between;font-size:14px}
+.desk-inspect button {font-size:23px;padding:3px 14px}.desk-inspect button:disabled {opacity:.35}
+.desk-copy #goal-maps {margin:10px 0 20px;scroll-margin-top:96px}.desk-copy .gm-body {grid-template-columns:100%}.desk-copy .gm-copy {display:none}
+.desk-next {margin-top:22px;border-top:1px solid #78857a42;padding:14px 0;font-size:15px}

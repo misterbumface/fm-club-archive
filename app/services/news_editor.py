@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import replace
 from typing import Callable
 
+from app.services import story_highlights
 from app.services.story_leads import Lead
 
 log = logging.getLogger(__name__)
@@ -45,10 +47,15 @@ Judge importance like a real editor, not by the points shown (they are a rough g
 - A paper prints at most its "room" stories; fewer is fine when the candidates are weak. At most "full_at_most" are full.
 - Stories marked "must" stay in that paper (put them where they belong in the order).
 
+Use 3D highlights sparingly. Most stories need none. For a full story about a major fixture, a decisive
+moment, an upset or an exceptional goal, choose one game only if seeing it adds to the reporting.
+For a round-up pick the game at the heart of the piece. Set "replay" to its number from this candidate's
+"replays" list, or omit it. Never select one for a preview or a brief. There is no quota.
+
 Then name the "top" stories: the {top} biggest stories of the whole cycle across all papers (by id, each one you print in
 full), the ones worth the best writer.
 
-Answer only with JSON: {{"papers": [{{"paper": "<slug>", "stories": [{{"id": <id>, "size": "full" | "brief"}}]}}],
+Answer only with JSON: {{"papers": [{{"paper": "<slug>", "stories": [{{"id": <id>, "size": "full" | "brief", "replay": <optional number>}}]}}],
 "top": [<id>, ...]}}"""
 
 
@@ -96,6 +103,17 @@ def review(plans: list, candidates: dict[int, list[Lead]], must: dict[int, set[s
             by_id[row["id"]] = (plan.outlet.id, lead)
         brief["candidates"] = [{k: v for k, v in row.items() if v is not None} for row in brief["candidates"]]
         papers.append(brief)
+    available = story_highlights.editorial_choices(lead for _, lead in by_id.values())
+    menus = {}
+    for paper in papers:
+        for row in paper["candidates"]:
+            lead = by_id[row["id"]][1]
+            if "preview" in lead.kind:
+                continue
+            refs = list(dict.fromkeys(ref for ref in lead.refs if ref in available))
+            if refs:
+                menus[row["id"]] = refs
+                row["replays"] = [{"number": i, "game": available[ref]} for i, ref in enumerate(refs, 1)]
     messages = [{"role": "system", "content": RULES.format(top=top_count() or 1)},
                 {"role": "user", "content": json.dumps({"papers": papers}, ensure_ascii=False)}]
     try:
@@ -103,7 +121,7 @@ def review(plans: list, candidates: dict[int, list[Lead]], must: dict[int, set[s
     except Exception as exc:  # noqa: BLE001 - the papers come out without an editor rather than not at all
         progress(f"The editor could not be asked ({exc}); the points decide.")
         return review(plans, candidates, must, None)
-    chosen = _read(answer, plans, by_id, must)
+    chosen = _read(answer, plans, by_id, must, menus)
     if chosen is None:
         progress("The editor's answer named no stories; the points decide.")
         return review(plans, candidates, must, None)
@@ -122,7 +140,8 @@ def review(plans: list, candidates: dict[int, list[Lead]], must: dict[int, set[s
     return chosen, set(top[:wanted])
 
 
-def _read(answer: dict, plans: list, by_id: dict[int, tuple[int, Lead]], must: dict[int, set[str]]) -> list | None:
+def _read(answer: dict, plans: list, by_id: dict[int, tuple[int, Lead]], must: dict[int, set[str]],
+          menus: dict[int, list[str]] | None = None) -> list | None:
     """The editor's answer as each plan's (lead, size) list, checked: a story of another paper or one already given to a
     paper is left out, a story the paper must carry is put back, the room is kept. None: an answer with no story at all."""
     wanted = {str(row.get("paper")): row.get("stories") or [] for row in (answer.get("papers") or []) if isinstance(row, dict)}
@@ -159,6 +178,10 @@ def _read(answer: dict, plans: list, by_id: dict[int, tuple[int, Lead]], must: d
                 shared = bool(sides & set(plan.outlet.beats))
             if holders and not shared and lead.key not in must.get(outlet_id, set()):
                 continue  # this story, or this game, is already another paper's
+            choices = (menus or {}).get(row["id"], [])
+            pick = row.get("replay")
+            if row.get("size") == "full" and type(pick) is int and 1 <= pick <= len(choices):
+                lead = replace(lead, replay_ref=choices[pick - 1])
             items.append((lead, "brief" if row.get("size") == "brief" else "full"))
         pool = [lead for oid, lead in by_id.values() if oid == outlet_id]
         for lead in pool:  # what the paper must carry goes back in, after the editor's choice
@@ -169,7 +192,8 @@ def _read(answer: dict, plans: list, by_id: dict[int, tuple[int, Lead]], must: d
             key_holders.setdefault(lead.key, set()).add(outlet_id)
             if (event := _event(lead)) and event.startswith("match:"):
                 taken_events.setdefault(event, set()).add(outlet_id)
-        result[index] = items
+        result[index] = [(replace(lead, replay_ref=None) if size == "brief" and lead.replay_ref else lead, size)
+                         for lead, size in items]
     return result
 
 

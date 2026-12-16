@@ -164,3 +164,26 @@ def test_a_column_stays_a_column_when_the_editor_says_brief(app):
 
     world = {p.outlet.slug: p for p in editions.edited(plans, ask=editor)}["world-soccer"]
     assert ("travel_log", "column") in [(lead.kind, size) for lead, size in world.items]
+
+
+def test_editor_chooses_one_replay_specific_to_this_paper(app, monkeypatch):
+    from types import SimpleNamespace
+    refs = ["match:2064-06-20:1:2", "match:2064-06-20:3:4"]
+    lead = _lead("round_up", 90, {"world"}, 4, refs)
+    outlet = SimpleNamespace(id=1, beats={"world"}, slug="sport", name="Sport", tagline="")
+    plan = SimpleNamespace(outlet=outlet, items=[(lead, "lead")])
+    monkeypatch.setattr(news_editor.story_highlights, "editorial_choices", lambda leads: dict(zip(refs, ["A 2–1 B", "C 4–3 D"])))
+
+    def decide(pick, size="full"):
+        def answer(messages):
+            row = json.loads(messages[1]["content"])["papers"][0]["candidates"][0]
+            assert row["replays"][1] == {"number": 2, "game": "C 4–3 D"}
+            return {"papers": [{"paper": "sport", "stories": [{"id": row["id"], "size": size, "replay": pick}]}]}
+        return news_editor.review([plan], {}, {}, answer)[0][0][0][0].replay_ref
+
+    assert decide(2) == refs[1]
+    assert lead.replay_ref is None
+    for invalid in [True, 3, 0, -1, "1", None]:
+        assert decide(invalid) is None
+    assert decide(1, "brief") is None
+    assert news_editor.review([plan], {}, {}, None)[0][0][0][0].replay_ref is None

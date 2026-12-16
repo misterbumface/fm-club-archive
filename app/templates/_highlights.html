@@ -1,0 +1,22 @@
+{% set reels = story_highlights(story_row) %}
+{% if reels %}
+<script defer src="{{ url_for('static', filename='reel-theatre.js') }}"></script>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/story-highlights.css') }}">
+<script defer src="{{ url_for('static', filename='story-highlights.js') }}"></script>
+<div class="ws-reel-group">
+{% for reel in reels %}
+{% set player = url_for('highlight_player', article_id=story_row.id, key=reel.key) %}
+<details class="ws-reel">
+  <summary>
+    {% if reel.poster %}<img class="reel-still" loading="lazy" alt="" src="{{ url_for('highlight_poster', article_id=story_row.id, key=reel.key) }}">{% endif %}
+    <span class="reel-icon" aria-hidden="true"></span>
+    <span><strong>Watch 3D highlights</strong><small>{{ reel.title }}</small></span>
+    <span class="reel-count">{{ reel.count }} {{ 'goal' if reel.count == 1 else 'goals' }}</span>
+  </summary>
+  <template><iframe sandbox="allow-scripts" allowfullscreen title="3D highlights · {{ reel.title }}" src="{{ player }}"></iframe></template>
+  <footer><button type="button" class="reel-size" aria-pressed="false">Full width</button><a href="{{ player }}" target="_blank" rel="noopener">Open player ↗</a></footer>
+  <div class="reel-credit">3D reconstruction from match tracking</div>
+</details>
+{% endfor %}
+</div>
+{% endif %}

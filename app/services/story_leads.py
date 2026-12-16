@@ -85,6 +85,8 @@ class Lead:
     slug: str | None = None  # a fixed key for a story that is told once, whatever the year (a legend's profile)
     outlet_id: int | None = None  # a story for one paper only (the report of a game that paper previewed)
 
+    replay_ref: str | None = None  # optional editor selection for this paper only
+
     @property
     def key(self) -> str:
         """The same story found again (in a later window) has the same key."""

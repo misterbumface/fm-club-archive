@@ -55,3 +55,15 @@ class KeptCharacter(db.Model):
     clubs: Mapped[list | None] = mapped_column(JSON)  # [{"club": uid, "name", "likes": 1/0, "why", "level"}]
     people: Mapped[list | None] = mapped_column(JSON)  # [{"person": uid, "name", "likes": 1/0, "why", "level"}]
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
+
+
+class ResearchNote(db.Model):
+    """Private, dated editorial research. Never part of the public record of results."""
+    __tablename__ = "research_notes"
+
+    key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    club_uid: Mapped[int] = mapped_column(Integer, index=True)
+    day: Mapped[date] = mapped_column(Date)
+    kind: Mapped[str] = mapped_column(String(20))
+    model: Mapped[str] = mapped_column(Text)
+    detail: Mapped[dict] = mapped_column(JSON)

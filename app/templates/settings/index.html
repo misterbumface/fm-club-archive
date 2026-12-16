@@ -69,6 +69,95 @@
                 {% for option in model_options %}<option value="{{ option.value }}" {{ 'selected' if selected_model == option.value }}>{{ option.label }}{{ ' · ' ~ option.strapline if option.strapline }}</option>{% endfor %}
             </select>
         </form>
+        <div class="setting-row" id="idle-bios">
+            <span>Lazy writer<small id="bio-model"></small></span>
+            <div>Run now keeps writing while you use the Mac, even after a restart. Idle only waits for inactivity. Both use your local Archive texts model and yield to live coverage and newspapers.
+              <small role="status" id="bio-progress">Checking…</small>
+            </div>
+            <div class="row-buttons" role="group" aria-label="Lazy writer mode">
+              <button type="button" class="btn" data-bio-mode="off" disabled>Off</button>
+              <button type="button" class="btn" data-bio-mode="idle" disabled>Idle only</button>
+              <button type="button" class="btn" data-bio-mode="manual" disabled>Run now</button>
+            </div>
+        </div>
+        <form id="bio-timing" class="setting-row" style="flex-wrap:wrap;gap:12px">
+            <label>Start after <input type="number" name="idle_minutes" min="1" max="120" required style="width:5em"> idle minutes</label>
+            <label>Wait <input type="number" name="pause_seconds" min="1" max="3600" required style="width:6em"> seconds between jobs</label>
+            <button type="submit" class="btn" disabled>Save timing</button>
+            <small role="status" id="bio-saved"></small>
+        </form>
+        <details class="settings-hint">
+            <summary>Who gets a biography?</summary>
+            Players need at least 6,500 current reputation, 4,500 world reputation and 30 senior league starts.
+            Clubs need 5,000 reputation and league history. The writer shares idle time between private research and profiles,
+            giving priority to well-known players and clubs. Existing profiles are preserved.
+        </details>
+        <script>
+        (() => {
+            const modes = document.querySelectorAll('[data-bio-mode]');
+            const progress = document.getElementById('bio-progress');
+            const model = document.getElementById('bio-model');
+            const form = document.getElementById('bio-timing');
+            const saved = document.getElementById('bio-saved');
+            const save = form.querySelector('button');
+            let timer, dirty = false, busy = false;
+            async function refresh(change = null) {
+                if (busy) return;
+                busy = true;
+                clearTimeout(timer);
+                save.disabled = true;
+                modes.forEach(b => b.disabled = true);
+                let retry = true;
+                try {
+                    const response = await fetch({{ url_for('settings.idle_biographies')|tojson }}, change ? {
+                        method:'POST', headers:{'Content-Type':'application/json','X-Archive':'settings'},
+                        body:JSON.stringify(change)
+                    } : {});
+                    const data = await response.json();
+                    if (!response.ok) {
+                        progress.textContent = data.error || 'Could not change writer.';
+                        return;
+                    }
+
+                    if (change?.idle_minutes) {
+                        dirty = false;
+                        saved.textContent = 'Timing saved';
+                    }
+                    if (!dirty) {
+                        form.idle_minutes.value = data.idle_minutes;
+                        form.pause_seconds.value = data.pause_seconds;
+                    }
+                    model.textContent = data.model || 'Choose a local Archive texts model above.';
+                    for (const b of modes) {
+                        const active = b.dataset.bioMode === data.mode;
+                        b.setAttribute('aria-pressed', String(active));
+                        b.classList.toggle('btn-primary', active);
+                        b.disabled = active || (b.dataset.bioMode !== 'off' && !data.available);
+                    }
+                    progress.textContent = data.message + ' · Written here so far · ' +
+                        (data.counts.player || 0) + ' players · ' + (data.counts.club || 0) + ' clubs · ' + (data.counts.research || 0) + ' research notes';
+                    retry = data.enabled;
+                } catch {
+                    progress.textContent = 'Could not confirm writer status. Checking again…';
+                } finally {
+                    busy = false;
+                    save.disabled = !dirty;
+                    if (retry) timer = setTimeout(() => refresh(), 15000);
+                }
+            }
+            form.oninput = () => {
+                dirty = true;
+                save.disabled = busy;
+                saved.textContent = '';
+            };
+            form.onsubmit = event => {
+                event.preventDefault();
+                refresh({idle_minutes:form.idle_minutes.valueAsNumber, pause_seconds:form.pause_seconds.valueAsNumber});
+            };
+            modes.forEach(b => b.onclick = () => refresh({mode:b.dataset.bioMode}));
+            refresh();
+        })();
+        </script>
         <form method="post" action="{{ url_for('settings.papers_model_settings') }}" class="setting-row" id="papers">
             <span>The papers <small>dozens of stories a cycle: no Ollama</small></span>
             <select name="papers_model" class="auto-save">
@@ -117,14 +206,13 @@
     <section class="settings-panel">
         <h2>Local model servers <small>their models join the lists above</small></h2>
         {% for server in local_servers %}
-        {% set served = model_options|selectattr('provider', 'equalto', server.provider)|list %}
         <form method="post" action="{{ url_for('settings.local_server_settings', provider=server.provider) }}" class="setting-row" id="{{ server.provider }}">
-            <span>{{ server.name }} <small class="{{ 'is-ok' if served else 'is-bad' }}">{% if served %}{{ served|length }} model{{ 's' if served|length > 1 }} answering{% else %}not answering{% endif %}</small></span>
+            <span>{{ server.name }} <small data-discover="{{ server.provider }}" data-url="{{ url_for('settings.local_models', provider=server.provider) }}">Checking…</small></span>
             <input type="text" name="{{ server.provider }}_url" value="{{ server.url }}" autocomplete="off" placeholder="{{ server.default }}" title="Host and port, without /v1">
             <button type="submit" class="btn">Save</button>
         </form>
         {% endfor %}
-        {% if not model_options|selectattr('provider', 'equalto', 'ollama')|list %}<p class="settings-hint">Ollama is not answering at {{ ollama_url }}.</p>{% endif %}
+        <p class="settings-hint" data-discover="ollama" data-url="{{ url_for('settings.local_models', provider='ollama') }}">Checking Ollama…</p>
     </section>
     </div>
 
@@ -138,7 +226,7 @@
         </div>
 
         <details class="maker" {{ 'open' if picture_maker != 'invoke' }}>
-            <summary>Draw Things {% if dt_online %}<small class="is-ok">answering{% if dt_selected %} · {{ dt_selected }}{% endif %}</small>{% else %}<small class="is-bad">not answering</small>{% endif %}</summary>
+            <summary id="dt-state">Draw Things {% if pictures_pending %}<small>Checking…</small>{% elif dt_online %}<small class="is-ok">answering{% if dt_selected %} · {{ dt_selected }}{% endif %}</small>{% else %}<small class="is-bad">not answering</small>{% endif %}</summary>
             <div class="archive-fields archive-fields-two">
                 <label>Server<select name="dt_server"><option value="this_mac" {{ 'selected' if not dt_on_second }}>This Mac</option><option value="second" {{ 'selected' if dt_on_second }}>Second address</option></select></label>
                 <label>API <small>gRPC keeps faces in edits</small><select name="dt_protocol"><option value="http" {{ 'selected' if not dt_grpc }}>HTTP</option><option value="grpc" {{ 'selected' if dt_grpc }}>gRPC</option></select></label>
@@ -151,13 +239,46 @@
         </details>
 
         <details class="maker" {{ 'open' if picture_maker == 'invoke' }}>
-            <summary>InvokeAI {% if invoke_models.create or invoke_models.edit %}<small class="is-ok">answering</small>{% else %}<small class="is-bad">not answering</small>{% endif %}</summary>
+            <summary id="invoke-state">InvokeAI {% if pictures_pending %}<small>Checking…</small>{% elif invoke_models.create or invoke_models.edit %}<small class="is-ok">answering</small>{% else %}<small class="is-bad">not answering</small>{% endif %}</summary>
             <div class="archive-fields archive-fields-two">
                 <label class="span-two">Address<input type="text" name="invoke_url" value="{{ invoke_url }}" autocomplete="off" placeholder="http://localhost:9090"></label>
-                {% if invoke_models.create or invoke_models.edit %}
-                <label>Model<select name="invoke_create_model">{% for m in invoke_models.create %}<option value="{{ m }}" {{ 'selected' if m == invoke_create_model }}>{{ m }}</option>{% endfor %}</select></label>
-                <label>Edit model<select name="invoke_edit_model">{% for m in invoke_models.edit %}<option value="{{ m }}" {{ 'selected' if m == invoke_edit_model }}>{{ m }}</option>{% endfor %}</select></label>
-                {% else %}<p class="field-note span-two">Now: {{ invoke_create_model }}, and {{ invoke_edit_model }} for edits.</p>{% endif %}
+                {% for key, label, saved in [('create','Model',invoke_create_model),('edit','Edit model',invoke_edit_model)] %}
+                <label>{{ label }}<select name="invoke_{{ key }}_model" data-kind="{{ key }}">
+                    {% if saved and saved not in invoke_models[key] %}<option selected>{{ saved }}</option>{% endif %}
+                    {% for m in invoke_models[key] %}<option value="{{ m }}" {{ 'selected' if m == saved }}>{{ m }}</option>{% endfor %}
+                </select></label>
+                {% endfor %}
+                {% if pictures_pending %}
+                <script>
+                (() => {
+                  function status(id, ok, model) {
+                    const el = document.querySelector('#' + id + '-state small');
+                    el.textContent = ok ? 'answering' + (model ? ' · ' + model : '') : 'not answering';
+                    el.className = ok ? 'is-ok' : 'is-bad';
+                  }
+                  function add(list, names) {
+                    const known = new Set(Array.from(list.options, item => item.value));
+                    for (const name of names) if (!known.has(name)) list.append(new Option(name, name));
+                  }
+                  async function check() {
+                    try {
+                      const response = await fetch({{ url_for('settings.picture_status')|tojson }}, {cache:'no-store'});
+                      const data = await response.json();
+                      if (data.pictures_pending) return setTimeout(check, 700);
+                      status('dt', data.dt_online, data.dt_selected);
+                      add(document.getElementById('draw-things-models'), data.dt_known);
+                      if (data.dt_selected) document.querySelector('[name=dt_illustration]').placeholder = data.dt_selected;
+                      const models = data.invoke_models;
+                      status('invoke', models.create.length || models.edit.length);
+                      document.querySelectorAll('select[data-kind]').forEach(el => add(el, models[el.dataset.kind]));
+                    } catch {
+                      document.querySelectorAll('#invoke-state small,#dt-state small').forEach(el => el.textContent = 'Check unavailable');
+                    }
+                  }
+                  setTimeout(check, 300);
+                })();
+                </script>
+                {% endif %}
             </div>
         </details>
 
@@ -273,6 +394,47 @@
     </form>
     <form id="backup-form" method="post" action="{{ url_for('settings.backup') }}" hidden></form>
 
+    {% if highlight_status %}
+    <section class="settings-panel" id="background-3d">
+        <h2>Background 3D replays</h2>
+        <p>Prepare every eligible match while this archive and its FM career are open.
+            The live watcher goes first after each replay step. Pausing lets the current match finish.</p>
+        <p class="settings-hint" id="replay-progress" role="status">{{ highlight_status.ready }} matches ready</p>
+        <button type="button" class="btn btn-primary" id="replay-switch" disabled>Checking…</button>
+    </section>
+    <script>
+    (() => {
+        const button = document.getElementById('replay-switch');
+        const label = document.getElementById('replay-progress');
+        let timer, enabled;
+        async function update(change) {
+            clearTimeout(timer);
+            if (change) button.disabled = true;
+            try {
+                const response = await fetch({{ url_for('settings.background_3d')|tojson }}, change ? {
+                    method:'POST', headers:{'Content-Type':'application/json','X-Archive':'settings'},
+                    body:JSON.stringify({enabled:!enabled})
+                } : {});
+                if (!response.ok) throw Error();
+                const data = await response.json();
+                enabled = data.enabled;
+                button.textContent = enabled ? 'Pause background replays' : 'Enable background replays';
+                button.disabled = false;
+                label.textContent = [data.ready + ' ready',
+                    enabled && data.remaining != null && data.remaining + ' pending',
+                    data.deferred && data.deferred + ' deferred for retry', data.message].filter(Boolean).join(' · ');
+                if (enabled || data.message !== 'Off') timer = setTimeout(() => update(false), 5000);
+            } catch {
+                label.textContent = 'Could not confirm replay status. Checking again…';
+                timer = setTimeout(() => update(false), 10000);
+            }
+        }
+        button.onclick = () => update(true);
+        update(false);
+    })();
+    </script>
+    {% endif %}
+
     <form method="post" action="{{ url_for('settings.live_sync_now') }}" class="settings-panel" id="live-sync">
         <h2>Sync from game <small>the watcher reads the running game each day; this adds what it read to the archive</small></h2>
         {% if live.reading %}
@@ -292,6 +454,8 @@
             <li>Statuses: {{ '{:,}'.format(lc['person statuses']) }} people and {{ '{:,}'.format(lc['club statuses']) }} clubs get the game's newest standing (player, filler, staff, history ...; loaded, playing or shell club). Labels only.</li>
             <li>Contracts: {{ '{:,}'.format(lc['contracts added']) }} the game holds and the archive lacks; {{ '{:,}'.format(lc['contracts kept current']) }} still running (dates filled in). Deals that ended stop being current.</li>
             <li>Moods: {{ '{:,}'.format(lc['moods changed']) }} brought up to the game's day, {{ lc['moods added'] }} new. Players get morale, happiness and fitness; staff only happiness (the game's fitness figures for staff are placeholders).</li>
+            {% if live.league_added %}<li>{{ '{:,}'.format(live.league_added) }} verified player league records for this season.</li>
+            {% elif live.league_readings %}<li>Player league totals will be checked against the new match reports during sync.</li>{% endif %}
             <li>Players: {{ '{:,}'.format(lc['players updated']) }} with a new team, reputation or ability{% if lc['teams waiting'] %} ({{ lc['teams waiting'] }} wait for a team the archive lacks){% endif %}; {{ '{:,}'.format(lc['snapshots']) }} new attribute snapshot{{ '' if lc['snapshots'] == 1 else 's' }}.{% if live.new_day %} The archive's today moves to {{ live.live_date }}.{% endif %}</li>
         </ul>
         <p class="settings-hint">A sync brings the archive to the game's day: it adds what is missing, fills empty fields, marks healed injuries and ended concerns, and updates moods and statuses. Anything awaiting review stays out. Every change is written down, so the last sync can be taken back whole.</p>
@@ -334,9 +498,64 @@ window.addEventListener('pywebviewready', () => {
 // One tab at a time: the one the address names (#papers after a save), else the last one opened.
 (() => {
     const nav = document.querySelector('.settings-tabs'), tabs = document.querySelectorAll('.settings-tab');
+    const writing = document.querySelector('.settings-tab[data-tab="writing"]');
+    const menus = document.querySelectorAll('#model select, #papers select, select[name="top_model"]');
+    const refresh = Array.from(document.querySelectorAll('[data-discover]'), status => {
+        const provider = status.dataset.discover;
+        let timer, pending = false, delay = 3000;
+        async function check() {
+            clearTimeout(timer);
+            if (pending || writing.hidden || document.hidden) return;
+            pending = true;
+            let models = [];
+            try {
+                const response = await fetch(status.dataset.url, {cache: 'no-store'});
+                if (response.ok) models = (await response.json()).models;
+            } catch (_) {
+                // A server can be starting up. Keep the saved option while retrying.
+            } finally {
+                pending = false;
+            }
+            const available = new Map(models.map(m => [m.value, m.label]));
+            let missing = false;
+            for (const menu of menus) {
+                if (provider === 'ollama' && menu.name !== 'deepseek_model') continue;
+                const current = menu.value;
+                const additions = new Map(available);
+                for (const option of Array.from(menu.options)) {
+                    if (!option.value.startsWith(provider + ':')) continue;
+                    if (available.has(option.value)) {
+                        option.textContent = available.get(option.value);
+                        additions.delete(option.value);
+                    } else if (option.value === current) {
+                        missing = true;
+                        option.textContent = option.textContent.split(' · ').slice(0, 2).join(' · ') + ' · Saved, retrying…';
+                    } else if (available.size) {
+                        option.remove();
+                    }
+                }
+                for (const [value, label] of additions) menu.add(new Option(label, value));
+                menu.value = current;
+            }
+            const count = available.size;
+            const ok = count && !missing;
+            status.textContent = (provider === 'ollama' ? 'Ollama · ' : '') +
+                (count ? count + (count === 1 ? ' model' : ' models') + (missing ? ' · Saved model unavailable, retrying…' : ' answering')
+                       : 'No models available, retrying…');
+            status.classList.toggle('is-ok', Boolean(ok));
+            status.classList.toggle('is-bad', !ok);
+            status.hidden = provider === 'ollama' && Boolean(ok);
+            timer = setTimeout(check, ok ? 60000 : delay);
+            delay = ok ? 3000 : Math.min(delay * 2, 60000);
+        }
+        return check;
+    });
+    document.addEventListener('visibilitychange', () => refresh.forEach(check => check()));
+    window.addEventListener('pageshow', event => { if (event.persisted) refresh.forEach(check => check()); });
     const show = (name) => {
         tabs.forEach((tab) => { tab.hidden = tab.dataset.tab !== name; });
         nav.querySelectorAll('button').forEach((b) => b.classList.toggle('is-active', b.dataset.tab === name));
+        if (name === 'writing') refresh.forEach(check => check());
         try { localStorage.setItem('settings-tab', name); } catch (e) {}
     };
     nav.hidden = false;

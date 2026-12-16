@@ -60,6 +60,9 @@ def create_public_app(config_name: str | None = None) -> Flask:
     from app import models  # noqa: F401  (the models' tables)
 
     app.register_blueprint(public_bp)
+    from app.services import story_highlights
+
+    story_highlights.install(app)
 
     @app.before_request
     def _holding_page():

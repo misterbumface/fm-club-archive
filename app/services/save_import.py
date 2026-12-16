@@ -68,7 +68,10 @@ def import_save(path: str | Path, lang_db: str | Path | None = None, progress: C
     with engine.connect() as connection:
         check_same_game(connection, reader.parts["people"])
     with engine.begin() as connection:
-        return reader.write(connection, path.name)
+        result = reader.write(connection, path.name)
+    from app.services import newsroom
+    newsroom.catch_up()
+    return result
 
 
 OTHER_GAME_SHARE = 0.10  # of the people a save shares with the archive (by uid), the share that are someone else
@@ -159,6 +162,16 @@ class _SaveReader:
         self._write_tactics(connection)
         self._write_transfer_market(connection)
         self._write_player_games(connection)
+        connection.execute(text("""
+            update match_players as m set form_role=g.form_role
+            from player_games g join fixtures f on f.id=g.fixture_id
+            where g.as_of=:day and g.status='played' and g.form_role is not null
+              and m.fixture_id=f.id and m.person_uid=g.person_uid and m.played>0
+              and g.team_uid=case m.side when 0 then f.home_uid else f.away_uid end
+              and g.opponent_uid=case m.side when 0 then f.away_uid else f.home_uid end
+              and g.played_on=f.date and m.passes=g.passes and m.passes_completed=g.passes_completed
+              and m.goals=g.goals and m.form_role is null
+        """), {"day": self.game_date})
         self._write_contracts(connection)
         self._write_stadiums(connection)
         self._write_press_answers(connection)
@@ -174,6 +187,10 @@ class _SaveReader:
         self._write_competition_facts(connection)
         self._write_competition_reputations(connection)
         self.counts["player_seasons from match reports"] = season_from_reports.fill_current_seasons(connection, self.game_date)
+        if self.parts.get("league_stats"):
+            from .player_season_totals import import_current
+            self.counts["player_league_totals"] = import_current(
+                connection, self.game_date, saved=self.parts["league_stats"], people=self.person_uid)
         counts = dict(self.counts)
         connection.execute(world.WorldSave.__table__.update().where(world.WorldSave.id == save_id).values(counts=counts))
         return ImportResult(save_id, self.game_date, self.counts)
@@ -735,11 +752,12 @@ class _SaveReader:
                                       "range": shot.range if shot.outcome == fm_save.SHOT_GOAL else None,
                                       "kind": shot.kind, "as_of": self.game_date})
                 for seq, player in enumerate(side.players):
-                    row = {name: getattr(player, name) for name in world.MATCH_PLAYER_FIGURES}
+                    row = {name: getattr(player, name) for name in world.MATCH_PLAYER_FIGURES + world.ADVANCED_PLAYER_FIGURES}
                     row.update(fixture_id=fixture_id, side=side_number, seq=seq, person_uid=self.person_uid.get(player.person),
                                played=int(player.played), rating=player.rating or None, distance=player.distance or None,
                                xg=round(player.xg, 3), shirt_number=player.shirt or None, xa=player.xa,
                                **_keeper_xg(player),
+                               match_role=player.match_role, start_role=player.start_role, start_duty=player.start_duty, start_role_source=player.start_role_source,
                                start_position=fm_save.position_name(player.start_slot), end_position=fm_save.position_name(player.end_slot),
                                as_of=self.game_date)
                     player_rows.append(row)
@@ -1033,6 +1051,8 @@ class _SaveReader:
         """The tracked players' recent games, team by team (kept: a row never changes once the game is played). A list is
         taken as the player's only when the team is his nation's, or a club's he has seasons with, since a list is tied to
         its owner only by what follows it in the save."""
+        from .fm_tactics import role_name
+
         games = self.parts.get("player_games") or []
         if not games:
             return
@@ -1059,7 +1079,7 @@ class _SaveReader:
             rows.append({"person_uid": person, "team_uid": team, "played_on": g.date, "opponent_uid": opponent,
                          "fixture_id": fixtures.get((g.date, team, opponent)) or fixtures.get((g.date, opponent, team)),
                          "competition_uid": self.competition_keys.get(g.competition), "status": g.status_word,
-                         "position": g.position_name,
+                         "position": g.position_name, "form_role": role_name(f.get("role")),
                          "minutes": f.get("minutes"), "minute_off": f.get("minute_off") or None,
                          "rating": f["rating"] / 10 if f.get("rating") else None, "xg": f["xg"] / 100 if f else None,
                          "goals": f.get("goals"), "assists": f.get("assists"), "conceded": f.get("conceded"), "shots": f.get("shots"),
@@ -1323,9 +1343,20 @@ def _upsert(connection: Connection, table: Table, rows: list[dict], keys: list[s
     statement = sqlite_insert(table)
     columns = [column.name for column in table.columns if column.name not in keys and column.name in rows[0]]
     if columns:
+        values = {name: statement.excluded[name] for name in columns}
+        # A later snapshot can retain a report after its replay has expired.
+        if table.name in ("match_players", "player_games"):
+            same = table.c.person_uid == statement.excluded.person_uid
+            for name in ("match_role", "form_role", "start_role", "start_duty", "start_role_source"):
+                if name in values:
+                    keep = same
+                    if name in ("start_duty", "start_role_source"):
+                        keep = same & (statement.excluded.start_role.is_(None) |
+                                       (statement.excluded.start_role == table.c.start_role))
+                    values[name] = func.coalesce(values[name], case((keep, table.c[name])))
         statement = statement.on_conflict_do_update(
             index_elements=keys,
-            set_={name: statement.excluded[name] for name in columns},
+            set_=values,
             where=(table.c.as_of <= statement.excluded.as_of) if guarded else None,
         )
     else:

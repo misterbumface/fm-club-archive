@@ -336,7 +336,7 @@ def test_a_world_cup_in_play_gets_reports_previews_a_round_up_and_our_players(sm
     assert "reigning_champions" not in camp.facts
     report = next(x for x in kinds["tournament_report"] if "Spain" in x.headline and "England" in x.headline)
     assert report.headline == "World Cup 2063, Group stage: England 2-1 Spain" and report.facts["our_players_in_it"] == ["Sam Scorer (Chelsea, England): 1 game, 90 minutes, 2 goals, rated 8.20"]
-    assert report.facts["groups_now"][0].startswith("Group stage: ") and "England 4" in report.facts["groups_now"][0]
+    assert report.facts["groups_now"][0].startswith("Group stage: ") and "England 3" in report.facts["groups_now"][0]
     assert report.refs[0] == f"match:2063-08-25:{ENGLAND}:901" and "home" in report.beats
     preview = next(x for x in kinds["tournament_preview"] if "Japan" in x.headline)
     assert preview.facts["our_players_in_the_squads"] == ["Sam Scorer (Chelsea, England): 1 game, 90 minutes, 2 goals, rated 8.20"]

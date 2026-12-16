@@ -419,6 +419,35 @@ def news_about(world_ref: str, limit: int = 8) -> list[dict]:
     return rows
 
 
+@news_bp.get("/writers")
+def staff():
+    """Current bylines and their published work across all of their outlets."""
+    from sqlalchemy import func
+
+    outlets = outlet_service.ensure_outlets()
+    # Group by current employer, but link to the paper that ran the article.
+    article, issue = WorldSoccerArticle, WorldSoccerIssue
+    ranked = (
+        db.select(article.writer_id, article.id, article.headline, article.issue_id,
+                  issue.outlet_id, issue.publication_date,
+                  func.count().over(partition_by=article.writer_id).label("total"),
+                  func.row_number().over(
+                      partition_by=article.writer_id,
+                      order_by=(issue.publication_date.desc(), issue.id.desc(), article.sort_order, article.id)
+                  ).label("position"))
+        .join(issue, article.issue_id == issue.id)
+        .where(issue.status == "published", article.writer_id.isnot(None))
+        .subquery()
+    )
+    latest = {row.writer_id: row for row in db.session.execute(db.select(ranked).where(ranked.c.position == 1))}
+    groups = [(o, [w for w in o.writers if w.active]) for o in outlets]
+    from app.services import newsroom
+    former = [w for o in outlets for w in o.writers if newsroom.life(w).get("role")=="Retired"]
+    return render_template("news/staff.html", former=former, lives={w.id: newsroom.life(w) for o in outlets for w in o.writers}, groups=[g for g in groups if g[1]], latest=latest,
+                           total=sum(len(staff) for _, staff in groups),
+                           slugs={o.id: o.slug for o in outlets})
+
+
 @news_bp.get("/writers/<int:writer_id>")
 def writer(writer_id: int):
     """A journalist: who they are, how they write, and their published articles."""
@@ -428,7 +457,8 @@ def writer(writer_id: int):
     articles = (WorldSoccerArticle.query.join(WorldSoccerIssue).filter(WorldSoccerArticle.writer_id == person.id,
                                                                        WorldSoccerIssue.status == "published")
                 .order_by(WorldSoccerIssue.publication_date.desc(), WorldSoccerArticle.sort_order).limit(60).all())
-    return render_template("news/writer.html", writer=person, articles=articles, outlet_of=editions.outlet_of)
+    from app.services import newsroom
+    return render_template("news/writer.html", journal=newsroom.dossier(person), writer=person, articles=articles, outlet_of=editions.outlet_of)
 
 
 @news_bp.get("/threads/<int:thread_id>")

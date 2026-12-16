@@ -21,7 +21,8 @@ from sqlalchemy.engine import Connection
 from app.extensions import db
 from app.models import world as world_models
 from app.models.outlet import Outlet
-from app.services import match_replays, moods, story_notebooks, world_queries as q
+from app.services.reporting_world import reporting_world
+from app.services import dated_stats, editorial_evidence, match_replays, story_notebooks, world_queries as q
 from app.services.ai_settings import get_checker_model, get_papers_model, get_top_model, resolve_ai_api_key, text_checks_on
 from app.services import archive_questions, fact_check, features, memories, pundits, story_leads_title
 from app.services.story_leads import Lead
@@ -65,6 +66,16 @@ HEADLINES = (
 TEMPERATURE = 0.8  # more freedom than the archive's own texts
 # Extra direction for some kinds of story.
 KIND_NOTES = {
+    "supporter_view": (
+        "Write a sharp signed football opinion piece about the particular argument this game leaves supporters with. "
+        "These supporters are simulated individual viewpoints. Paraphrase them in the journalist's voice, never invent "
+        "interviews, direct quotes, attendance, polls or a consensus. Leave out personality labels and the machinery of "
+        "memory. Use a single telling recollection only when it sheds light on the present dispute. Treat inherited "
+        "history as club lore. A personal pick is a preference, never evidence of availability or the manager's motives. "
+        "An earlier preference can change. Don't manufacture disagreement. Give the strongest footballing defence "
+        "of a decision you criticise. A loan scorer played for the borrowing club. Avoid a match recap, stock outrage, "
+        "roll calls and tidy morals. Vary whose argument gets the last word."),
+
     "legend_profile": "This is a retrospective of a great career, not news. When still_playing is false, he stopped playing "
                       "long ago (stopped_playing_after, years_since_his_last_season): write it as history, looking back, and "
                       "never as a retirement, a farewell or a last game happening now.",
@@ -245,6 +256,7 @@ KIND_NOTES = {
                          "of the round (a giant beaten, a club through or out, a rout), then the rest; say what the table means "
                          "for the next matchday. Report only the results and tables given. Tell each game's goals only as "
                          "the_goals_in_order gives them: in that order, and who led only as the score after each goal says. "
+                         "Use eyewitness_details for the delivery on the matching goal. "
                          "In a group or a league phase one game puts no club out or through: never say so.",
     "european_nights": "This is about one country's clubs in continental competition since the last editions (the region fact "
                        "says where: Europe, or South America for the Libertadores; never call it Europe otherwise): every "
@@ -262,7 +274,7 @@ KIND_NOTES = {
                   "you know them. Never tell the reader what you do not know or will not invent, never say that a detail is missing, and never speak of a notebook, an "
                   "archive, supplied or given figures, or coordinates: he was there, and he writes as a man who was there. If the facts seem to disagree about where a "
                   "ground is, pick one and go on. "
-                  "Only the football is fixed: the score, the scorers and minutes, how_the_goals_went_in (the build-up is not known, so tell none), the crowd, and "
+                  "Only the football is fixed: the score, the scorers and minutes, how_the_goals_went_in (only give a build-up with explicit evidence for this goal), the crowd, and "
                   "the club's record in the_home_club, the_visitors and meetings_before (the honours in the_home_club are the whole record, the oldest under today's "
                   "competition names, so a 1912 title is the league of that level then). The game is at most a quarter of the piece. Somewhere in it the reader learns "
                   "who the home club is, its real history before our day as a well-read traveller knows it and the notebook's decades since, told as a story and not "
@@ -316,7 +328,7 @@ KIND_NOTES = {
                      "his own manner, never a fact or a number of your own. the_shape allows a guess at a change of plan, as a guess.",
     "goal_award": "This is about a goal award (Goal of the Month and the like): the winning goal first, then the others in "
                   "order, each in its game. Tell how each went in only as the_goals_in_order says (the kind of shot, the range, "
-                  "the height); no distances in metres, no build-up, no corner side: they are not recorded.",
+                  "the height); no distances in metres. Only describe a build-up or corner side if recorded for this game.",
     "crisis": "This is about a well-known club or nation in crisis: a squad this good (the_squad: its best players) taking "
               "far fewer points than it should. The results given are the crisis; tell them as they are, with the players who "
               "should be winning these games, the manager and the board when given, and the mood. the_story says whether it "
@@ -451,10 +463,16 @@ def lead_from_dict(data: dict) -> Lead:
 
 def article_notebook(connection: Connection, lead: Lead, published: date) -> dict:
     """The lead's facts and the background of the people and clubs it names."""
-    notebook: dict = {"published_on": published.isoformat(),
+    issue_day = published
+    published = _as_of(lead, issue_day)
+    notebook: dict = {"published_on": issue_day.isoformat(), "facts_as_of": published.isoformat(),
                       "story": {"kind": lead.kind.replace("_", " "), "headline": lead.headline, "date": lead.date.isoformat(),
-                                "facts": lead.facts}}
+                                "facts": editorial_evidence.match_facts(connection,lead,published)}}
     people, clubs = [], []
+    results = (lead.facts or {}).get("results", []) if lead.kind == "continental_round" else []
+    notes = match_replays.eyewitness_details(connection, lead.refs, results) if "preview" not in lead.kind else []
+    if notes:
+        notebook["eyewitness_details"] = notes
     for ref in lead.refs:
         kind, _, rest = ref.partition(":")
         if kind == "edition" and "competition_season" not in notebook:
@@ -462,20 +480,20 @@ def article_notebook(connection: Connection, lead: Lead, published: date) -> dic
             edition = _edition(connection, int(competition_uid), int(year))
             if edition:
                 notebook["competition_season"] = edition
-        elif kind == "match" and "match_report" not in notebook:
+        elif kind == "match" and "match_report" not in notebook and "preview" not in lead.kind and rest.split(":")[0] <= str(published):
             day, home, away = rest.split(":")
             fixture = q._one(connection, "select id, home_goals, away_goals from fixtures where date = :d and home_uid = :h "
                                          "and away_uid = :a", d=day, h=int(home), a=int(away))
             report = story_notebooks.match_report_facts(connection, fixture["id"]) if fixture else None
-            if report:
+            replayed = match_replays.notebook_facts(connection, fixture["id"]) if fixture else None
+            if report or replayed:
                 # 5 Dec 2026: a round's notebook carried one game's report with no word of which game, and a writer put
                 # Darmstadt's ground under Stuttgart v Dortmund
                 names = q.teams(connection, [int(home), int(away)])
                 score = f" {fixture['home_goals']}-{fixture['away_goals']} " if fixture["home_goals"] is not None else " v "
                 game = (f"{names.get(int(home), {}).get('name', home)}{score}{names.get(int(away), {}).get('name', away)}, "
                         f"{date.fromisoformat(day):%-d %B %Y}")
-                notebook["match_report"] = {"the_game": game + " (this report is of this one game only)", **report}
-                replayed = match_replays.notebook_facts(connection, fixture["id"])
+                notebook["match_report"] = {"the_game": game + " (this report is of this one game only)", **(report or {})}
                 if replayed:
                     notebook["match_report"]["replay"] = replayed
             elif fixture and "players_we_know_of" not in notebook:  # the report is gone: the rows kept for the followed players
@@ -495,6 +513,10 @@ def article_notebook(connection: Connection, lead: Lead, published: date) -> dic
     if clubs:
         notebook["clubs"] = clubs
     sides = _sides(connection, lead)
+    if 1 <= len(sides) <= 2:
+        until = _as_of(lead, published)
+        if games := editorial_evidence.recent_results(connection, sides, until):
+            notebook["recent_results"] = games
     if len(sides) >= 2:
         # a transfer's own player is the story, not a connection: listed with his years at the selling club, he read
         # as a returning old boy ("Gérson comes home" to a club he had never played for)
@@ -674,20 +696,14 @@ def _person(connection: Connection, uid: int, published: date) -> dict | None:
     expected = season_expected(connection, uid, published)
     if expected:
         row["this_season_expected"] = expected
-    career = q._one(connection, "select count(distinct case when kind = 1 then team_uid end) clubs, "
-                                "sum(case when kind in (1, 2, 3) then starts + substitute_appearances else 0 end) games, "
-                                "sum(case when kind in (1, 2, 3) then goals else 0 end) goals, "
-                                "min(season_start) first, max(season_start) last from player_seasons where person_uid = :u", u=uid)
-    if career and career["games"]:
-        row["career"] = {"from": q.season_label(career["first"]), "to": q.season_label(career["last"]),
-                                     "club_games": career["games"], "club_goals": career["goals"], "clubs": career["clubs"],
-                                     **_caps_words(connection, uid)}
-        # each club with its seasons, games and goals, so a writer cannot take a career at one club for one at another
-        # (a signing from Bielefeld written up as "his fourth season in Chelsea's academy")
-        spells = q._rows(connection, "select coalesce(t.club_uid, ps.team_uid) club, min(ps.season_start) first, max(ps.season_start) last, "
-                                     "sum(ps.starts + ps.substitute_appearances) games, sum(ps.goals) goals from player_seasons ps "
-                                     "join teams t on t.fm_uid = ps.team_uid where ps.person_uid = :u and ps.kind in (1, 2, 3) "
-                                     "group by 1 having games > 0 order by last desc, first desc", u=uid)  # the latest first
+    rows = dated_stats.player_rows(connection,uid,published)
+    spells = sorted((r for r in dated_stats.spells(rows,combine=True) if r["games"]),key=lambda r:r["last"],reverse=True)
+    if spells:
+        row["career"] = {"from":q.season_label(rows[0]["season_start"]),"to":q.season_label(rows[-1]["season_start"]),
+                         "club_games":sum(r["games"] for r in spells),"club_goals":sum(r["goals"] for r in spells),
+                         "clubs":len({r["team_uid"] for r in rows if r["kind"]==1})}
+        if (q.game_date(connection) or published)<=published:
+            row["career"].update(_caps_words(connection,uid))
         names = q.teams(connection, [s["club"] for s in spells])
         row["career_by_club"] = [f"{names.get(s['club'], {}).get('name', 'unknown club')} {q.season_label(s['first'])}"
                                  + (f" to {q.season_label(s['last'])}" if s["last"] != s["first"] else "")
@@ -696,7 +712,7 @@ def _person(connection: Connection, uid: int, published: date) -> dict | None:
         joined = q._one(connection, "select t.date, t.kind, t.fee, f.name from_name from transfers t join teams n on n.fm_uid = t.to_uid "
                                     "left join teams f on f.fm_uid = t.from_uid join teams now on now.fm_uid = :team "
                                     "where t.person_uid = :u and coalesce(n.club_uid, n.fm_uid) = coalesce(now.club_uid, now.fm_uid) "
-                                    "order by t.date desc limit 1", u=uid, team=p["team_uid"])
+                                    "and t.date<=:day order by t.date desc limit 1", u=uid, team=p["team_uid"],day=str(published))
         if joined and joined["kind"] == YOUTH_INTAKE:
             row["joined_club_now"] = f"came through the club's youth intake on {joined['date']}"
         elif joined:
@@ -735,7 +751,9 @@ def _club(connection: Connection, uid: int, published: date) -> dict | None:
         if league["level"]:
             row["league_level"] = league["level"]
     titles = q._one(connection, "select count(*) n from edition_places p join competitions c on c.fm_uid = p.competition_uid "
-                                "where p.team_uid = :u and p.place = 1 and c.scope in ('league', 'cup', 'continental')", u=uid)
+                                "where p.team_uid = :u and p.place = 1 and c.scope in ('league', 'cup', 'continental') "
+                                "and exists(select 1 from competition_editions e where e.competition_uid=p.competition_uid "
+                                "and e.year=p.year and e.decided_on<=:d)", u=uid, d=str(published))
     if titles and titles["n"]:
         row["major_titles"] = titles["n"]
     if c["reputation"] is not None:
@@ -762,7 +780,10 @@ def _title_runs(connection: Connection, uid: int, published: date) -> list[str]:
     found = []
     for honour in q.club_honours(connection, uid):
         labels = {int(x[:4]): x for x in honour["seasons"] if x[:4].isdigit()}
-        years = sorted(labels)
+        past = q._rows(connection, "select season_label from competition_editions where competition_uid=:c and decided_on<=:d",
+                       c=honour["competition_uid"], d=str(published))
+        allowed = {r["season_label"] for r in past}
+        years = sorted(y for y in labels if labels[y] in allowed)
         if not years:
             continue
         runs, start = [], years[0]
@@ -890,6 +911,11 @@ def _persona(writer: dict) -> str:
     parts = [f"Who you are: {writer['persona']}" if writer.get("persona") else "",
              f"How you write: {writer['style']}" if writer.get("style") else "",
              f"Your habits: {writer['quirks']}" if writer.get("quirks") else ""]
+    from app.services.writer_backgrounds import GUIDANCE
+
+    background = writer.get("background")
+    if background:
+        parts.append(f"{GUIDANCE} {background}")
     return " ".join(part.rstrip(".") + "." for part in parts if part) + (" " if any(parts) else "")
 
 
@@ -918,10 +944,12 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
         raise StoryError(f"Unknown article length: {prominence}.")
     with db.engines[world_models.BIND].connect() as connection:
         notebook = article_notebook(connection, lead, published)
+    cutoff = _as_of(lead, published)
     if earlier:
+        earlier = [r for r in earlier if str(r.get("date","")) <= str(cutoff)]
         notebook["earlier_coverage"] = earlier
     own = pundits.columnist_ref(lead)  # a pundit's own memories come only as a_memory_he_may_tell (never the same story twice)
-    remembered = memories.for_notebook([r for r in lead.refs if r != own], lead.date)
+    remembered = memories.for_notebook([r for r in lead.refs if r != own], min(cutoff, lead.date))
     if remembered:
         notebook["what_football_remembers"] = remembered
     days = (published - lead.date).days
@@ -929,7 +957,7 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
         notebook["when_it_happened"] = (f"{lead.date:%A %-d %B %Y}, {days} day{'s' if days > 1 else ''} before this edition"
                                         + ("; a round can span several days, each game on its own date" if lead.kind == "league_round" else ""))
     if related:
-        notebook["related_stories"] = related
+        notebook["related_stories"] = [r for r in related if str(r.get("date","")) <= str(cutoff)]
     model = get_papers_model()
     if top and (stronger := get_top_model()) and resolve_ai_api_key(None, model=stronger):
         model = stronger
@@ -947,6 +975,22 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
     prompt = PROMPT.format(writer=writer["name"], name=outlet.name, tagline=f" ({outlet.tagline})" if outlet.tagline else "",
                            persona=_persona(writer), voice=outlet.voice, length=PROMINENCE[prominence],
                            published=published.strftime("%-d %B %Y"), opening=form["opening"], headline_form=form["headline"])
+    prompt = reporting_world(cutoff) + " " + prompt
+    if writer.get("research"):
+        research = writer["research"]
+        if research.get("as_of") and research["as_of"] <= str(cutoff):
+            notebook["optional_background"] = {k: v for k,v in research.items()
+                                               if k in ("topic","subject","records","individual","as_of")}
+            prompt += (" Use at most one connection from optional background. Headlines only establish prior coverage. "
+                       "Never infer an event or attendance from a headline. A supporter is an individual.")
+    prompt += (" Use facts_as_of for the table, form, records and player totals. published_on is the edition date. "
+               "Do not bring later results into the story.")
+    if writer.get("angle"):
+        prompt += " One possible line of enquiry, only if supported by the facts: " + writer["angle"]
+    if writer.get("past_coverage") and writer["past_coverage"].get("date","") < str(cutoff):
+        notebook["your_previous_byline"] = writer["past_coverage"]
+        prompt += (" Your previous byline is optional background. Never infer attendance, a quotation or a result "
+                   "from its headline. Do not copy its phrasing or announce that you remember it.")
     if lead.kind in KIND_NOTES:
         prompt += " " + KIND_NOTES[lead.kind]
     if notebook_has(notebook, "the_shoot_out_score") or notebook_has(notebook, "who_goes_through"):
@@ -979,7 +1023,7 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
                    "months after his move…', 'the old boy who decided the final'), and never repeat it. A piece whose "
                    "what_it_was is a preview looked ahead to a game: its headline tells nothing that happened, and a game "
                    "not yet played has no result, no late show and no hero.")
-    prompt += archive_questions.PROMPT_NOTE
+    prompt += editorial_evidence.GUIDANCE + archive_questions.PROMPT_NOTE
     messages = [{"role": "system", "content": prompt}, {"role": "user", "content": json.dumps(notebook, ensure_ascii=False, default=str)}]
     article = _ask_with_questions(model, key, messages, _as_of(lead, published), notebook)
     faults = text_faults(_all_text(article), notebook)
@@ -998,7 +1042,8 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
         article = polished(article)
     if article.get("picture") and not picture_is_clean(article["picture"], notebook):
         article.pop("picture")  # the fixed scenes of its kind serve instead
-    return {**article, "byline": writer["name"], "writer_id": writer.get("id"), "model": model, "notebook": notebook}
+    return {**article, "byline": writer["name"], "writer_id": writer.get("id"), "model": model, "notebook": notebook,
+            "research_key": writer.get("research_key")}
 
 
 def notebook_has(notebook, key: str) -> bool:
@@ -1094,20 +1139,7 @@ def picture_is_clean(picture: str, notebook: dict) -> bool:
     return not any(f" {name} " in text for name in _names(notebook, set()))
 
 
-MATCH_REPORTS = {"club_report", "promised_report", "tournament_report"}
-
-
-def _as_of(lead, published: date) -> date:
-    """The day the writer's questions are answered for: a match report's game day, so the archive tells nothing that
-    happened after the game (the report of Chelsea 3-1 Shamrock Rovers led with the Forest game four days later, 3 Feb
-    2064); the edition's date for anything else."""
-    ref = lead.refs[0] if lead.kind in MATCH_REPORTS and lead.refs else ""
-    if ref.startswith("match:"):
-        try:
-            return min(published, date.fromisoformat(ref.split(":")[1]))
-        except ValueError:
-            pass
-    return published
+_as_of = editorial_evidence.as_of
 
 
 def _ask_with_questions(model: str, key: str, messages: list[dict], published: date, notebook: dict) -> dict:
@@ -1135,8 +1167,8 @@ def _ask_with_questions(model: str, key: str, messages: list[dict], published: d
 # numbers." An added detail the archive cannot check stays; only what contradicts it goes ("Slovan respond before
 # half-time" when their goal came on 89 minutes).
 def _faults(lead, found: list) -> list:
-    """The checker's findings that go back to the writer: the contradictions only."""
-    return [f for f in found if f.verdict == "wrong"]
+    """The checker's findings that go back to the writer: contradictions and unsupported editorial claims."""
+    return [f for f in found if f.verdict == "wrong" or f.claim.get("kind") in ("pressure", "calendar")]
 
 
 def _caps_words(connection, uid: int) -> dict:
@@ -1162,7 +1194,15 @@ def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: di
     with db.engines[world_models.BIND].connect() as connection:
         game = _game(connection, lead)
         checker = fact_check.Checker(connection, as_of, game)
-        found = _faults(lead, fact_check.problems([checker.check(c) for c in fact_check.claims(check_model, check_key, _all_text(article), notebook)]))
+
+        def review(draft):
+            text = _all_text(draft)
+            findings = list(editorial_evidence.review(text, notebook))
+            claims = fact_check.claims(check_model, check_key, text, notebook)
+            findings.extend(editorial_evidence.model_checks(checker, claims, text))
+            return _faults(lead, fact_check.problems(findings))
+
+        found = review(article)
         if not found:
             return article
         for f in found:
@@ -1173,20 +1213,26 @@ def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: di
         fixed = _ask(model, key, messages)
         if hard_faults(text_faults(_all_text(fixed), {**notebook, "fact_check": [f.truth for f in found]})):
             fixed = article  # the fix brought new faults: the first draft, with the bad sentences cut
-        still = _faults(lead, fact_check.problems([checker.check(c) for c in fact_check.claims(check_model, check_key, _all_text(fixed), notebook)]))
+        still = review(fixed)
+        # A second reader can miss an unchanged sentence, especially on a failed model call.
+        unchanged = [f for f in found if f.sentence and f.sentence in _all_text(fixed)]
+        still = fact_check.problems(still + unchanged)
     if any(f.sentence and f.sentence in fixed["headline"] for f in still):
         bad = next(f for f in still if f.sentence and f.sentence in fixed["headline"])
         raise StoryError(f"The fact checker found the headline {'wrong' if bad.verdict == 'wrong' else 'not supported by the notebook'} "
                          f"twice: {bad.sentence[:120]}" + (f" ({bad.truth[:200]})" if bad.truth else ""))
     for f in still:
         current_app.logger.info("fact check, cut: %s %r %s", f.verdict, f.sentence[:120], f.truth[:300])
-    return fact_check.cut(fixed, still) if still else fixed
+    cleaned = fact_check.cut(fixed, still) if still else fixed
+    if not cleaned["body"] or any(f.sentence and f.sentence in _all_text(cleaned) for f in still):
+        raise StoryError("The paper could not safely remove the remaining disputed claims.")
+    return cleaned
 
 
 def _game(connection, lead) -> dict | None:
-    """The fixture a match report tells, from its first ref ("match:day:home:away")."""
-    ref = lead.refs[0] if lead.refs else ""
-    if not ref.startswith("match:"):
+    """The one game this article reports."""
+    ref = editorial_evidence.fixture_ref(lead)
+    if not ref:
         return None
     try:
         _, day, home, away = ref.split(":")[:4]

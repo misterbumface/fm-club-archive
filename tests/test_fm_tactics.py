@@ -70,7 +70,7 @@ def test_a_role_bit_in_the_duty_byte_and_an_unknown_role():
     slots = ELEVEN[:-1] + [(14, 0, 0x80, b"\x00\x00\x10\x00\x00\x00\x00\x00")]  # a striker whose role bit sits in the duty byte
     (tactic,) = list(t.iter_tactics(_block("Odd", "TIKI", 5, 2, slots)))
     striker = tactic.slots[-1]
-    assert striker.duty == "Attack" and striker.role_key == "2.10" and striker.role is None and striker.short == "?-At"
+    assert striker.duty == "Attack" and striker.role_key == "2.10" and striker.role == "Complete Forward" and striker.short == "CF-At"
 
 
 def test_a_match_file_names_its_teams_crowd_and_tactic():
@@ -86,3 +86,25 @@ def test_people_in_a_file_at_any_alignment():
     known = np.sort(np.array([2002811483, 2002827613, 7], dtype=np.uint32))
     data = b"\x01" + struct.pack("<I", 2002811483) + b"\x00\x00\x00" + struct.pack("<I", 2002827613) + struct.pack("<I", 99)
     assert t.person_uids_in(data, known) == {2002811483, 2002827613}
+
+
+def test_plans_require_all_eleven_exact_slots_and_respect_side():
+    from dataclasses import replace
+    from app.services import fm_save as fm
+
+    raw = bytearray(256)
+    raw[0] = 2
+    struct.pack_into("<H", raw, 1 + fm._MP_RATING, 710)
+    struct.pack_into("<f", raw, 1 + fm._MP_DISTANCE, 1000)
+    p = fm._match_player(raw, 1)
+    players = tuple(replace(p, start_slot=1 << bit, start_side=side) for bit, side, _, _ in reversed(ELEVEN))
+    home = fm.MatchSide(1, 0, players + (p,))
+    away = fm.MatchSide(2, 0, players[:-1] + (p,))
+    report = fm.MatchReport(0, 1, "", None, None, None, 90, home, away)
+    data = b"\x09\x08\x18\x02" + _block("Test", "TIKI", 5, 2, ELEVEN) * 4
+    result = t.opening_roles(data, report, len(data))
+    assert result.away == away
+    assert result.home.players[-1].start_role is None
+    assert result.home.players[0].start_role == "Advanced Forward"
+    assert [s.start_duty for s in result.home.players if s.start_slot == 1024] == ["Attack", "Support"]
+    assert t.opening_roles(data, report, 10) == report

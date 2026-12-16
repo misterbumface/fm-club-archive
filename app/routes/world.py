@@ -95,6 +95,7 @@ def face_url(uid: int | None) -> str | None:
     return url_for("world.face", uid=uid, v=int(path.stat().st_mtime)) if path else None
 
 
+@world_bp.app_template_global()
 def wide_face_url(uid: int | None) -> str | None:
     """His wide photograph's address, for an article, while it is his current picture's."""
     path = world_portraits.wide_picture_of(uid, picture_path(uid)) if uid else None
@@ -253,6 +254,18 @@ def stadium(stadium_uid: int):
     return send_file(path, conditional=True, max_age=86400)
 
 
+@world_bp.app_template_filter("standfirst")
+def standfirst(value):
+    """A short extract, ending on a sentence boundary whenever possible."""
+    words = " ".join((value or "").split())
+    if len(words) <= 235:
+        return words
+    endings = list(re.finditer(r"[.!?](?=\s)", words[:236]))
+    if endings:
+        return words[:endings[-1].end()]
+    return words[:220].rsplit(" ", 1)[0].rstrip(",") + "…"
+
+
 @world_bp.get("/people/<int:uid>")
 def person(uid: int):
     with _connection() as c:
@@ -262,7 +275,9 @@ def person(uid: int):
         today = q.game_date(c)
         honours = q.player_honours(c, uid)
         career = q.player_career(c, uid, honours)
+        from app.services.player_benchmarks import LABELS, player_rates
         context = dict(
+            recorded_rates=player_rates(c, uid, today) if today else [], rate_labels=LABELS,
             p=p, age=q.age_on(p["birth_date"], today), today=today, honours=honours,
             cabinet=q.group_honours([h for h in honours if h["place"] == 1]),
             runner_up=q.group_honours([h for h in honours if h["place"] == 2]),
@@ -275,15 +290,18 @@ def person(uid: int):
             injuries=q.person_injuries(c, uid), mood=moods.person_mood(c, uid), market=q.transfer_market(c, uid), games=q.player_games(c, uid), contracts=q.person_contracts(c, uid),
         )
         context["positions"] = q.player_positions(context["attributes"])
-        team_ids = {r["team_uid"] for r in career.rows} | {h["team_uid"] for h in honours}
+        team_ids = {p["team_uid"]} | {r["team_uid"] for r in career.rows} | {h["team_uid"] for h in honours}
         team_ids |= {t["from_uid"] for t in context["transfers"]} | {t["to_uid"] for t in context["transfers"]}
         team_ids |= {f["home_uid"] for f in context["finals"]} | {f["away_uid"] for f in context["finals"]}
         team_ids |= {(row["club"] or {}).get("team_uid") for row in context["elevens"]}
         context["teams"] = q.teams(c, team_ids)
         context["competitions"] = q.competitions(c, {h["competition_uid"] for h in honours}
                                                  | {r["league_uid"] for r in career.rows} | {g["competition_uid"] for g in context["goals"]})
+    from app.services.player_timeline import timeline
+
     bio = db.session.get(PersonBio, uid)
-    return render_template("world/person.html", bio=bio, bio_sections=format_player_narrative(bio.profile) if bio else [],
+    context.update(timeline(career.rows, context["teams"], bio.profile if bio else "", bio.summary if bio else ""))
+    return render_template("world/person.html", bio=bio,
                            photo_job=_photo_jobs.get(uid), age_job=_age_jobs.get(uid), **context)
 
 
@@ -590,13 +608,26 @@ def clubs():
     return render_template("world/clubs.html", today=today, **data)
 
 
+@world_bp.get("/clubs/<int:uid>/history")
+def club_history(uid: int):
+    with _connection() as c:
+        team = q.teams(c, [uid]).get(uid)
+        if not team:
+            abort(404)
+        data = q.club_overview(c, uid)
+        ids = {s["league_uid"] for s in data["seasons"]}
+        ids.update(competition for s in data["seasons"] for competition in s["won"])
+        competitions = q.competitions(c, ids)
+    return render_template("world/_club_history.html", team=team, competitions=competitions, **data)
+
+
 @world_bp.get("/clubs/<int:uid>")
 def club(uid: int):
     with _connection() as c:
         team = q.teams(c, [uid]).get(uid)
         if team is None:
             abort(404)
-        data = q.club_overview(c, uid)
+        data = q.club_overview(c, uid, history=request.args.get("full") == "1")
         data["relations"] = q.club_relations(c, team["club_uid"] or uid)
         data["money"] = q.club_money(c, team["club_uid"] or uid)
         data["staff"] = q.club_staff(c, team["club_uid"] or uid)
@@ -615,11 +646,14 @@ def club(uid: int):
         teams, competitions = _names(c, data["recent"] + now_fixtures, {uid} | squad_teams,
                                      {h["competition_uid"] for h in data["honours"]} | {s["league_uid"] for s in data["seasons"]}
                                      | {f["competition_uid"] for f in now_fixtures})
+    from app.services import club_timeline
     club_text = db.session.get(ClubText, uid)
     summary = format_player_narrative(club_text.profile_summary) if club_text else []
     return render_template("world/club.html", team=team, teams=teams, competitions=competitions, today=today, squad=squad,
                            club_text=club_text, about_summary=[p for section in summary for p in section["paragraphs"]],
-                           about_sections=format_player_narrative(club_text.historical_context) if club_text else [],
+                           about_sections=club_timeline.chapters(club_text.historical_context if club_text else "",
+                                                                 data["honours"], data["managers"], data["relations"]["Legend"]),
+                           decades=club_timeline.decades(data["honours"]),
                            club_versions=story_versions("club", uid, 0), model_label=deepseek_model_label,
                            **data)
 
@@ -860,8 +894,24 @@ def edition(uid: int, year: int):
                            versions=story_versions("edition", uid, year), **data)
 
 
+@world_bp.route("/matches/<int:fixture_id>/generate-3d", methods=["GET", "POST"])
+def generate_replay(fixture_id):
+    from app.services.replay_requests import request_reel
+
+    if request.method == "POST" and (not request.is_json or request.headers.get("Sec-Fetch-Site") == "cross-site"):
+        abort(403)
+    result = request_reel(fixture_id, start=request.method == "POST")
+    if result["state"] == "unavailable":
+        abort(404)
+    if result["state"] == "ready":
+        result["url"] = url_for("match_player", fixture_id=fixture_id, key=result["key"])
+    return result, 202 if result["state"] == "working" else 200, {"Cache-Control": "no-store"}
+
+
 @world_bp.get("/matches/<int:fixture_id>")
 def match(fixture_id: int):
+    from app.services import match_replays
+
     with _connection() as c:
         data = q.match(c, fixture_id)
         if data is None:
@@ -869,12 +919,22 @@ def match(fixture_id: int):
         teams, competitions = _names(c, [data["fixture"], *data["meetings"]])
         today = q.game_date(c)
         team_sheets = _team_sheets(c, fixture_id)
+        if data["fixture"]["home_goals"] is not None:
+            from app.services import match_desk
+            data["live_text"] = match_replays.commentary(c, fixture_id)
+            names = [teams.get(data["fixture"][k], {}).get("name") for k in ("home_uid", "away_uid")]
+            data["desk"] = match_desk.build(c, data, names, (data["live_text"] or {}).get("entries", []))
+            if not team_sheets and not data["game_report"]:
+                data["recovered"] = match_replays.recovered_sheet(c, fixture_id)
         known = q.fixture_player_games(c, fixture_id) if not team_sheets and data["fixture"]["home_goals"] is not None else [[], []]
     f = data["fixture"]
     texts = {t.kind: t for t in db.session.query(MatchText).filter_by(date=date.fromisoformat(str(f["date"])), home_uid=f["home_uid"],
                                                                       away_uid=f["away_uid"])}
     sections = {kind: _match_text_sections(t.text) for kind, t in texts.items()}
-    return render_template("world/match.html", teams=teams, competitions=competitions, today=today, texts=texts,
+    from app.services.replay_requests import request_reel
+    replay_request = request_reel(fixture_id) if f["home_goals"] is not None else None
+    return render_template("world/match.html", replay_request=replay_request, teams=teams, competitions=competitions, today=today, texts=texts,
+                           display_date=date.fromisoformat(str(f["date"])).strftime("%A %-d %B %Y"),
                            text_sections=sections, team_sheets=team_sheets, known=known if any(known) else None, **data)
 
 
@@ -1001,7 +1061,7 @@ def write_match_report(fixture_id: int):
         flash(f"No report: {exc}", "error")
     else:
         flash("New match report written.", "success")
-    return redirect(url_for("world.match", fixture_id=fixture_id))
+    return redirect(url_for("world.match", fixture_id=fixture_id, _anchor="report"))
 
 
 _IMAGE_PAGES = {"person": "world.person", "club": "world.club", "competition": "world.competition"}
@@ -1082,3 +1142,35 @@ def unhide_world_image(image_id: int):
     _forget_pictures()
     flash("Picture back on the pages.", "success")
     return redirect(request.form.get("back") or url_for("world.home"))
+
+
+@world_bp.get("/players")
+def players():
+    from app.services import player_benchmarks as pb
+
+    position = request.args.get("position", "all")
+    profile = request.args.get("profile")
+    league = request.args.get("league", 0, type=int)
+    days = request.args.get("days", 180, type=int)
+    minimum = request.args.get("minimum", 450, type=int)
+    with _connection() as c:
+        today = q.game_date(c)
+        if not today:
+            return render_template("world/players.html", today=None)
+        if position not in pb.OPTIONS or days not in pb.WINDOWS or minimum not in pb.MINUTES:
+            abort(400)
+        if profile not in pb.OPTIONS[position]:
+            profile = None
+        leagues = q._rows(c, """select distinct l.fm_uid uid,l.name from competitions l join fixtures f
+            on f.competition_uid=l.fm_uid where l.scope='league' and f.date between :start and :end
+            and exists (select 1 from match_players m where m.fixture_id=f.id and m.played)
+            order by l.name""", start=str(today-timedelta(days=364)), end=str(today))
+        if league and not any(l["uid"] == league for l in leagues):
+            abort(400)
+        if profile == "fm" and (request.args.get("role") or request.args.get("duty")):
+            abort(400)
+        data = pb.leaders(c, today, position, profile, league, days, minimum,
+                          request.args.get("role") or None, request.args.get("duty") or None)
+    return render_template("world/players.html", today=today, positions=pb.POSITIONS, profiles=pb.PROFILES,
+                           options=pb.OPTIONS[position], labels=pb.LABELS, leagues=leagues, windows=pb.WINDOWS,
+                           thresholds=pb.MINUTES, **data)

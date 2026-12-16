@@ -50,7 +50,7 @@ class Writer(TimestampMixin, db.Model):
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     persona: Mapped[str] = mapped_column(Text, nullable=False)  # who they are: age, background, loyalties, grudges
     style: Mapped[str] = mapped_column(Text, nullable=False)  # how they write
-    quirks: Mapped[str | None] = mapped_column(Text)  # habits, pet subjects, favourite words
+    quirks: Mapped[str | None] = mapped_column(Text)  # interests and outlook
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # a pundit (23 Nov 2026, app/services/pundits.py): a retired great of the game who writes columns only, never the
@@ -65,4 +65,9 @@ class Writer(TimestampMixin, db.Model):
         return self.person_uid is not None
 
     def as_dict(self) -> dict:
-        return {"id": self.id, "name": self.name, "persona": self.persona, "style": self.style, "quirks": self.quirks or ""}
+        from app.services.writer_backgrounds import background, voice
+
+        fields = {"id": self.id, "name": self.name, "persona": self.persona, **voice(self)}
+        if not self.pundit:
+            fields["background"] = background(self)
+        return fields

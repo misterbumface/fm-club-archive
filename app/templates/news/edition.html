@@ -16,6 +16,7 @@
         {% for item in briefs %}{% set article = item.row %}<article id="article-{{ article.id }}">
             <p class="ws-section">{{ article.section }}</p>
             <h3>{{ article.headline }}</h3>
+            {% with story_row = article %}{% include "_highlights.html" %}{% endwith %}
             <div class="ws-copy">{% for part in item.linked_body.split('\n\n') %}{% set text = part.strip() %}{% if text %}<p>{{ text|safe }}</p>{% endif %}{% endfor %}</div>
         </article>{% endfor %}
     </section>{% endif %}

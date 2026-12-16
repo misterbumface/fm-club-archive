@@ -1,0 +1,27 @@
+<section class="card staff-journal">
+  <div class="note">Private newsroom · Simulated through {{ journal.day }}</div>
+  <h2>{{ journal.role }} · {{ journal.age }} {{ "at retirement" if journal.role=="Retired" else "years old" }}</h2>
+  <p>{{ journal.interests|join(' · ') }} · {{ journal.trips_count }} match assignment{{ '' if journal.trips_count == 1 else 's' }}
+  {% if journal.rest and journal.rest >= journal.day %} · Away through {{ journal.rest }}{% endif %}</p>
+  <p class="note">Off duty · {{ journal.private_interest }}{% if journal.leave %} · Latest leave {{ journal.leave[-1].start }} to {{ journal.leave[-1].end }}{% endif %}</p>
+  {% if journal.career %}<h3>Career</h3>
+    {% for e in journal.career|reverse %}<p><time>{{ e.day }}</time> {{ e.event }}</p>{% endfor %}
+  {% endif %}
+  <h3>Assignment book</h3>
+  {% for t in journal.trips|reverse %}
+    {% if loop.index == 4 %}<details><summary>Earlier assignments</summary>{% endif %}
+    <p><time>{{ t.day }}</time> <b>{{ t.match }}</b>{% if t.partner %} with {{ t.partner }}{% endif %}<br>
+       <span class="note">{{ t.competition }} · {{ t.paper }}</span></p>
+    {% if loop.last and loop.index >= 4 %}</details>{% endif %}
+  {% else %}<p class="note">No match assignments yet.</p>{% endfor %}
+  {% if journal.ties %}<h3>Working relationships</h3>
+  <div class="note">From {{ writer.name }}’s perspective</div>
+  {% for colleague, bond in journal.ties %}
+    <p><a href="{{ url_for('news.writer',writer_id=colleague.id) }}"><b>{{ colleague.name }}</b></a> · {{ bond.together }} shared assignment{{ '' if bond.together == 1 else 's' }}<br>
+      <span class="note">Warmth {{ bond.warmth|round|int }} · Respect {{ bond.respect }} · Friction {{ bond.friction|round|int }} / 100{% if bond.called %} · Last call {{ bond.called }}{% endif %}</span></p>
+  {% endfor %}{% endif %}
+  {% if journal.notes or journal.milestones %}<details><summary>Private recollections</summary>
+  {% for n in journal.milestones|reverse %}<p><time>{{ n.day }}</time> {{ n.reason }} · {{ n.match }}</p>{% endfor %}
+  {% for n in journal.notes|reverse %}<p><time>{{ n.day }}</time> <b>{{ n.colleague }}</b> · {{ n.match }}<br>{{ n.text }}</p>{% endfor %}
+  </details>{% endif %}
+</section>

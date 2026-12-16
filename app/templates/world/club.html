@@ -3,21 +3,36 @@
 {% block title %}{{ team.name }}{% endblock %}
 {% block body %}
 {{ m.trail(crumbs('team', team.fm_uid)) }}
-<div class="hero">{% if crest_url(team) %}<img class="crest" src="{{ crest_url(team) }}" alt="">{% endif %}<div>
-  <h1>{{ team.name }}</h1>
-  <div class="sub">{% if seasons %}{{ competitions.get(seasons[0].league_uid, {}).get('name', '') }} · {% endif %}FM uid {{ team.fm_uid }}</div>
-  <div class="facts"><div class="fact"><b>{{ honours|sum(attribute='count') }}</b><span>trophies</span></div>
+{% set stadium = world_pictures('club:' ~ team.fm_uid, ('stadium',)) %}
+{% set club_pictures = world_pictures('club:' ~ team.fm_uid, ('photograph', 'matchday')) %}
+{% set ground = stadium[0].url if stadium else stadium_url(team.fm_uid) %}
+{% set image = ground or (club_pictures[0].url if club_pictures else none) %}
+{% set badge = crest_url(team) %}
+<header class="profile-cover club-cover">
+  {% if image %}<img class="cover-art cover-photo" src="{{ image }}" alt="{{ stadium[0].caption if stadium and stadium[0].caption else team.name ~ (' stadium' if ground else '') }}" fetchpriority="high">
+  {% elif badge %}<img class="cover-art cover-badge" src="{{ badge }}" alt="">
+  {% else %}<div class="cover-type" aria-hidden="true">{{ team.name[:3] }}</div>{% endif %}
+  <div class="cover-copy">
+    <div class="cover-kicker">{% if badge and image %}<img src="{{ badge }}" alt="">{% endif %}{{ competitions.get(seasons[0].league_uid, {}).get('name', 'Club profile') if seasons else 'Club profile' }}</div>
+    <h1>{{ team.name }}</h1>
+    {% if about_summary %}<p>{{ about_summary[0]|standfirst }}</p>
+    {% elif honours %}<p>{{ team.name }} have won {{ honours|sum(attribute='count') }} trophies, including {{ honours[0].count }} in the {{ competitions.get(honours[0].competition_uid, {}).get('name', 'competition') }}.</p>
+    {% elif seasons %}<p>{{ seasons|length }} seasons in the archive, from {{ seasons[-1].season|season }} to {{ seasons[0].season|season }}.</p>{% endif %}
+    {% if about_summary or about_sections or decades %}<a class="cover-link" href="#about">Read the club story <span>→</span></a>
+    {% elif seasons %}<a class="cover-link" href="#history">Explore the seasons <span>→</span></a>{% endif %}
+  </div>
+</header>
+<div class="profile-numbers"><div class="facts"><div class="fact"><b>{{ honours|sum(attribute='count') }}</b><span>trophies</span></div>
     <div class="fact"><b>{{ players }}</b><span>players used since 2022</span></div>
     {% if seasons %}<div class="fact"><b>{{ seasons|length }}</b><span>seasons</span></div>{% endif %}</div>
-  <div class="seasons">{% for s in seasons[:14] %}<a href="{{ url_for('world.club_season', uid=team.fm_uid, season=s.season) }}">{{ s.season|season }}</a>{% endfor %}</div>
-</div></div>
+</div>
 {% macro last_season(p) -%}
 {%- if p.last_season %}{{ p.last_season.season_start|season }} · {{ teams.get(p.last_season.team_uid, {}).get('name', '') }} · {{ p.last_season.games }} games, {{ p.last_season.goals }} goals{% endif -%}
 {%- endmacro %}
-{% set club_pictures = world_pictures('club:' ~ team.fm_uid, ('photograph', 'matchday')) %}
+
 {% set social = club_social(team.club_uid or team.fm_uid) %}
 {% set ns = namespace(players=0) %}{% for group in squad.teams %}{% set ns.players = ns.players + group.players|length %}{% endfor %}
-{{ m.tabs([('overview', 'Overview', None), ('squad', 'Squad', ns.players or None), ('history', 'History', seasons|length ~ ' seasons' if seasons else None),
+{{ m.tabs([('overview', 'Overview', None), ('about', 'Story', None), ('squad', 'Squad', ns.players or None), ('history', 'History', seasons|length ~ ' seasons' if seasons else None),
            ('staff', 'Staff', staff|sum(attribute='people', start=[])|length or None),
            ('relations', 'Relationships', None), ('finances', 'Finances', money.now.bank|cash if money else None),
            ('pictures', 'Pictures', club_pictures|length or None)] + ([('social', 'Social', None)] if social.posts or social.fans else [])) }}
@@ -69,20 +84,15 @@
   {% if trophy_url(h.competition_uid) %}<img src="{{ trophy_url(h.competition_uid) }}" alt="">{% else %}<div class="ph">🏆</div>{% endif %}
   <div class="name">{{ m.comp(h.competition_uid, competitions, short=True) }}</div><div class="when" title="{{ h.seasons|join(', ') }}">last {{ h.seasons[-1] }}</div></div>{% endfor %}</div>{% endif %}
 
-{% set stadium = world_pictures('club:' ~ team.fm_uid, ('stadium',)) %}
-{% if stadium %}<figure class="stadium"><img src="{{ stadium[0].url }}" alt="{{ stadium[0].caption or team.name ~ ' stadium' }}">{% if stadium[0].caption %}<figcaption>{{ stadium[0].caption }}</figcaption>{% endif %}</figure>
-{% elif stadium_url(team.fm_uid) %}<figure class="stadium"><img src="{{ stadium_url(team.fm_uid) }}" alt="{{ team.name }} stadium"></figure>{% endif %}
-<h2 id="about">About the club</h2>
+</section>
+<section class="tab-panel" id="about">
+{% include "world/_chronicle.html" %}
+<details class="chronicle-tools"><summary>Story editions and writing tools</summary>
 <div class="actions"><form class="inline" method="post" action="{{ url_for('world.write_club_text', uid=team.fm_uid) }}" data-ai="Writing the club's history">
   <button class="btn" type="submit">{{ 'New club history' if about_summary or about_sections else 'Write club history' }}</button></form>
   {% if club_text and (about_summary or about_sections) %}<span class="muted">{% if club_text.source == 'generated' %}Written by {{ model_label(club_text.model) }} on {{ club_text.written_at.strftime('%-d %B %Y') }}{% else %}Your own text{% endif %}</span>{% endif %}</div>
-{% if about_summary or about_sections %}
-<div class="card story about-club">
-  {% for paragraph in about_summary %}<p class="about-summary">{{ paragraph }}</p>{% endfor %}
-  {% for section in about_sections %}{% if section.heading %}<h3>{{ section.heading }}</h3>{% endif %}{% for paragraph in section.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}{% endfor %}
-</div>
-{% else %}<div class="card muted">Nothing written about this club yet.</div>{% endif %}
 {{ m.story_versions(club_versions, 'club history') }}
+</details>
 </section>
 
 <section class="tab-panel" id="squad">
@@ -113,19 +123,9 @@
 {% if not (squad.teams or squad.out_on_loan) %}<h2>Squad</h2><div class="card muted">No squad at the game date.</div>{% endif %}
 </section>
 
-<section class="tab-panel" id="history">
-<h2>Seasons</h2>
-<div class="card"><table><tr><th>Season</th><th>League</th><th class="n">Position</th><th class="n">Points</th><th>Trophies</th><th>Top scorer</th></tr>
-  {% for s in seasons %}<tr{% if s.won %} class="hl"{% endif %}><td><a href="{{ url_for('world.club_season', uid=team.fm_uid, season=s.season) }}">{{ s.season|season }}</a></td>
-    <td>{{ competitions.get(s.league_uid, {}).get('short_name', '') }}</td><td class="n">{{ s.position or '—' }}{% if s.position %} <span class="muted">/ {{ s.teams_in_league }}</span>{% endif %}</td><td class="n">{{ s.points or '' }}</td>
-    <td>{% for c in s.won %}<span class="pill gold">{{ competitions.get(c, {}).get('short_name', '') }}</span> {% endfor %}</td>
-    <td>{% if s.top and s.top.goals %}{{ m.person(s.top.person_uid, s.top.name) }} <span class="muted">{{ s.top.goals }}</span>{% endif %}</td></tr>{% endfor %}</table></div>
-<div class="grid">
-<section><h2>Top scorers <small>league goals since 2022</small></h2><div class="card"><table><tr><th>Player</th><th class="n">Seasons</th><th class="n">Apps</th><th class="n">Goals</th></tr>
-  {% for r in top_scorers %}<tr><td>{{ m.person(r.person_uid, r.name) }}</td><td class="n">{{ r.seasons }}</td><td class="n">{{ r.apps }}</td><td class="n">{{ r.goals }}</td></tr>{% endfor %}</table></div></section>
-<section><h2>Most appearances</h2><div class="card"><table><tr><th>Player</th><th class="n">Seasons</th><th class="n">Apps</th><th class="n">Goals</th></tr>
-  {% for r in most_apps %}<tr><td>{{ m.person(r.person_uid, r.name) }}</td><td class="n">{{ r.seasons }}</td><td class="n">{{ r.apps }}</td><td class="n">{{ r.goals }}</td></tr>{% endfor %}</table></div></section>
-</div>
+<section class="tab-panel" id="history" {% if request.args.get('full') != '1' %}data-panel-url="{{ url_for('world.club_history', uid=team.fm_uid) }}"{% endif %}>
+{% if request.args.get('full') == '1' %}{% include "world/_club_history.html" %}
+{% else %}<p role="status">Loading seasons…</p><a href="{{ request.path }}?full=1#history">Open the complete history</a>{% endif %}
 </section>
 
 <section class="tab-panel" id="staff">
@@ -187,6 +187,7 @@
 
 <section class="tab-panel" id="pictures">
 <h2>Pictures</h2>
+{% if ground %}<figure class="stadium"><img loading="lazy" src="{{ ground }}" alt="{{ team.name }} stadium">{% if stadium and stadium[0].caption %}<figcaption>{{ stadium[0].caption }}</figcaption>{% endif %}</figure>{% endif %}
 {% if club_pictures %}{{ m.gallery(club_pictures, request.path ~ '#pictures') }}{% else %}<div class="card muted">No pictures yet.</div>{% endif %}
 {{ m.upload('club', team.fm_uid, (('stadium', 'Stadium photo'), ('photograph', 'Photo'), ('matchday', 'Matchday photo'))) }}
 </section>

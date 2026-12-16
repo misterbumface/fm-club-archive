@@ -3,7 +3,8 @@
 {% block body %}
 <div class="hero"><div><h1>The desk</h1>
   <div class="sub">Every news cycle publishes its editions at once. To correct one, unpublish it: it comes back here, where you
-  edit, write again, reorder or drop articles, then publish it again. The first article of an edition is its front-page lead.</div></div></div>
+  edit, write again, reorder or drop articles, then publish it again. The first article of an edition is its front-page lead.</div></div>
+  <a class="btn" style="margin-left:auto" href="{{ url_for('news.staff') }}">Staff</a></div>
 
 
 {% include "news/_job.html" %}

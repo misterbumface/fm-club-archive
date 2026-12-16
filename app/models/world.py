@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import JSON, Date, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint, func
+from sqlalchemy import JSON, Date, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.extensions import db
@@ -410,6 +410,18 @@ class WorldMatchTeam(db.Model):
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
 
 
+ADVANCED_PLAYER_FIGURES = (
+    "fouls_drawn",
+    "offsides",
+    "possession_won",
+    "possession_lost",
+    "pressures_completed",
+    "open_play_key_passes",
+    "progressive_passes",
+    "sprints",
+    "defensive_shot_blocks",
+)
+
 MATCH_PLAYER_FIGURES = (
     "goals", "assists", "shots", "shots_on_target", "passes", "passes_completed", "key_passes", "clear_cut_chances",
     "crosses", "crosses_completed", "dribbles", "tackles", "tackles_won", "key_tackles", "interceptions", "clearances",
@@ -501,6 +513,17 @@ class WorldMatchReplayShot(db.Model):
     assist_reason: Mapped[str | None] = mapped_column(String(200))
 
 
+class WorldReplayStarters(db.Model):
+    """Starting XIs only. A replay may carry extra reserves beyond the named bench."""
+
+    __bind_key__ = BIND
+    __tablename__ = "match_replay_starters"
+
+    fixture_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    entry_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    starters: Mapped[list] = mapped_column(JSON, nullable=False)
+
+
 class WorldMatchCommentary(db.Model):
     """The live text commentary of one accepted replay (fm-archive-commentary/1), written by the replay tool from the
     replay's events and the save. The events, scores, minutes and numbers in it come from the data; the words are
@@ -535,6 +558,15 @@ class WorldMatchPlayer(db.Model):
     rating: Mapped[float | None] = mapped_column(Float)
     distance: Mapped[float | None] = mapped_column(Float)  # metres; 0 when the game did not measure it
     xg: Mapped[float] = mapped_column(Float, nullable=False)
+    fouls_drawn: Mapped[int | None] = mapped_column(Integer)
+    offsides: Mapped[int | None] = mapped_column(Integer)
+    possession_won: Mapped[int | None] = mapped_column(Integer)
+    possession_lost: Mapped[int | None] = mapped_column(Integer)
+    pressures_completed: Mapped[int | None] = mapped_column(Integer)
+    open_play_key_passes: Mapped[int | None] = mapped_column(Integer)
+    progressive_passes: Mapped[int | None] = mapped_column(Integer)
+    sprints: Mapped[int | None] = mapped_column(Integer)
+    defensive_shot_blocks: Mapped[int | None] = mapped_column(Integer)
     xa: Mapped[float | None] = mapped_column(Float)  # expected assists (since 14 Dec 2026; None in older rows)
     xg_faced: Mapped[float | None] = mapped_column(Float)  # a goalkeeper's: the xG of the shots he faced
     xg_on_target_faced: Mapped[float | None] = mapped_column(Float)  # a goalkeeper's: of the shots on target; less his goals
@@ -578,6 +610,11 @@ class WorldMatchPlayer(db.Model):
     red_cards: Mapped[int | None] = mapped_column(Integer)  # None in rows from before it was read
     sent_off_minute: Mapped[int | None] = mapped_column(Integer)
     shirt_number: Mapped[int | None] = mapped_column(Integer)  # None in rows from before it was read
+    form_role: Mapped[str | None] = mapped_column(String(60))
+    match_role: Mapped[str | None] = mapped_column(String(60))
+    start_role: Mapped[str | None] = mapped_column(String(60))
+    start_duty: Mapped[str | None] = mapped_column(String(12))
+    start_role_source: Mapped[str | None] = mapped_column(String(20))
     start_position: Mapped[str | None] = mapped_column(String(10))  # the slot at kick-off ("D (C)"); None when he did not start
     end_position: Mapped[str | None] = mapped_column(String(10))  # the slot at the end or when he went off; None when he did not play
     as_of: Mapped[date] = mapped_column(Date, nullable=False)
@@ -850,6 +887,7 @@ class WorldPlayerGame(db.Model):
     person_uid: Mapped[int] = mapped_column(Integer, ForeignKey("people.fm_uid"), primary_key=True)
     team_uid: Mapped[int] = mapped_column(Integer, primary_key=True)
     played_on: Mapped[date] = mapped_column(Date, primary_key=True)
+    form_role: Mapped[str | None] = mapped_column(String(60))
     opponent_uid: Mapped[int | None] = mapped_column(Integer)
     fixture_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("fixtures.id"), index=True)
     competition_uid: Mapped[int | None] = mapped_column(Integer)
@@ -913,7 +951,10 @@ class WorldPlayerSeason(db.Model):
 
     __bind_key__ = BIND
     __tablename__ = "player_seasons"
-    __table_args__ = (Index("ix_player_seasons_team_season", "team_uid", "season_start"),)
+    __table_args__ = (
+        Index("ix_player_seasons_team_season", "team_uid", "season_start"),
+        Index("ix_player_seasons_league", "league_uid", sqlite_where=text("kind = 1 and league_uid is not null")),
+    )
 
     person_uid: Mapped[int] = mapped_column(Integer, primary_key=True)
     team_uid: Mapped[int] = mapped_column(Integer, primary_key=True)  # 0 when without a club

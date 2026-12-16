@@ -1,0 +1,94 @@
+{% extends "world/base.html" %}
+{% import "world/_macros.html" as m %}
+{% block title %}Players{% endblock %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', filename='css/players.css') }}">{% endblock %}
+{% block body %}
+<section class="leaders">
+{% if not today %}<h1>Players</h1><p>Import a save to compare league performances.</p>
+{% else %}
+{% if profile=="fm" %}
+<header><div><small>League football · Current season</small><h1>Players</h1></div>
+<div class="scope">{{ total }} ranked players<br>FM season average</div></header>
+{% else %}
+<header><div><small>League football &nbsp; / &nbsp; {{ start.strftime('%d %b %Y') }} – {{ end.strftime('%d %b %Y') }}</small>
+<h1>Players</h1></div><div class="scope">{{ total }} {{ "ranked players" if profile=="role" else "qualifying club spells" }}<br>{{ "League appearances" if profile=="role" else "League starts only" }} · {{ "Per 100 shots on target" if profile=="save" else "Minutes weighted" if profile=="role" else "Per 90 unless %" }}</div></header>
+{% endif %}
+<form method="get" class="filters" id="choices">
+<label>Position<select name="position" onchange="if(this.form.profile.value!=='role'){this.form.profile.value=''};if(this.form.elements.role){this.form.elements.role.value='';this.form.elements.duty.value=''}this.form.submit()">{% for k,v in positions.items() %}<option value="{{ k }}" {{ 'selected' if k==position }}>{{ v[0] }}</option>{% endfor %}</select></label>
+<label>Competition<select name="league"><option value="0">Leading leagues</option>{% for l in leagues %}<option value="{{ l.uid }}" {{ 'selected' if l.uid==league }}>{{ l.name }}</option>{% endfor %}</select></label>
+{% if profile=="fm" %}<label>Period<select disabled><option>This season</option></select></label>
+{% else %}<label>Period<select name="days">{% for n in windows %}<option value="{{ n }}" {{ 'selected' if n==days }}>Last {{ n }} days</option>{% endfor %}</select></label>
+{% endif %}
+<label>Minimum<select name="minimum">{% for n in thresholds %}<option value="{{ n }}" {{ 'selected' if n==minimum }}>{{ n }} minutes</option>{% endfor %}</select></label>
+<input type="hidden" name="profile" value="{{ profile }}"><button type="submit">Apply</button>
+</form>
+<nav class="roles" aria-label="Performance profile">{% for key in options %}<a {% if key==profile %}aria-current="page"{% endif %} href="{{ url_for('world.players',position=position,profile=key,league=league,days=days,minimum=minimum) }}">{{ profiles[key][0] }}</a>{% endfor %}</nav>
+{% if profile=="fm" %}
+{% include "world/_fm_board.html" %}
+{% elif profile=="role" %}
+{% include "world/_role_board.html" %}
+{% else %}
+{% if profile=="save" %}
+<p class="context"><b>Shot stopping</b> · Expected goals from shots on target minus goals conceded, per 100 shots on target. Higher is better. Compare with peers, as this gap cannot identify individual mistakes. The xG and conceded columns cover only the measured shots. Keepers need {{ min_shots }} measured shots and {{ minimum }} covered minutes. Quiet matches carry no penalty.</p>
+{% endif %}
+{% if rows %}
+{% set first=rows[0] %}
+<section class="spot">
+<div class="star">{% set photo=face_url(first.uid) %}{% if photo %}<img src="{{ photo }}" alt="">{% else %}<i>01</i>{% endif %}
+<div><small>№ 1 &nbsp; / &nbsp; {{ profiles[profile][0] }}</small><h2><a href="{{ url_for('world.person',uid=first.uid) }}">{{ first.name }}</a></h2>{{ first.club }} · {{ first.starts }} starts</div></div>
+<table><thead><tr><th>{{ "Shot stopping" if profile=="save" else "Per 90" }}</th><th>{{ 'Local median' if league else 'Median' }}</th><th>Elite¹</th><th>Leader</th></tr></thead><tbody>
+{% for key in metrics %}<tr><td>{{ labels[key] }}</td><td>{{ '%.2f'|format(bench[key].typical) }}</td><td>{{ '%.2f'|format(bench[key].elite) if bench[key].elite is not none else '—' }}</td><td>{{ '%.2f'|format(first[key]) }}</td></tr>{% endfor %}
+</tbody></table>
+</section>
+{% endif %}
+<p class="context">{% if league %}<b>Domestic ranking</b> · Scores apply to this league alone. {% endif %}¹ Elite figures show the median output of the top 10% in the leading leagues.{% if league %} They do not predict how players would perform after a move.{% endif %}</p>
+<details><summary>How the ratings work</summary>
+<p>Reference group · {{ reference_count }} qualifying spells across {{ reference|map(attribute='name')|join(', ') or 'no available leagues' }}. We select up to five top divisions by the save’s competition reputation among those with reports. Player reputation and attributes play no part.</p>
+<p>Each profile measures a different kind of performance. The score out of 100 averages the percentile ranks of the {{ metrics|length }} highlighted figures, weighted equally. Ties split the percentile range. The elite column shows the median of the leading group’s top 10% by profile score, including ties. It needs at least 20 qualifying spells.</p>
+<p>Each player is rated separately for each club and league. Only starts at {{ positions[position][1]|join(', ') }} count. Minutes run to substitution, dismissal or full time. Starts and minutes count only matches with every figure for this profile. Rates use the combined totals divided by those minutes, multiplied by 90. Older matches can have less coverage. Profiles describe output and cannot confirm the manager’s tactical instructions. The leading group pools its own matches. A domestic leader never enters that group on domestic rank alone. Short samples are more volatile.</p>
+{% if position=='keeper' %}<p>Shots faced are estimated from saves plus goals conceded. The measured column shows the subset with expected goals recorded. The score is a percentile within this sample. Small samples can swing sharply.</p>{% endif %}</details>
+{% if rows or provisional %}
+<div class="browse"><h2>{{ positions[position][0] }} <span id="matches">{{ total + provisional|length }}</span></h2><input id="filter" type="search" placeholder="Find player, club or league" aria-label="Filter rankings"></div>
+<div class="scroll"><table class="ranking"><thead><tr>
+{% for label in ['Rank','Player','Starts','Minutes']+(['Shots','Measured','xG faced','Conceded'] if profile=='save' else [])+metrics|list+['Local score' if league else 'Score'] %}<th><button data-index="{{ loop.index0 }}">{{ labels.get(label,label) }} <span>{{ '↓' if loop.last else '↕' }}</span></button></th>{% endfor %}
+</tr></thead><tbody>
+{% for r in rows + provisional %}
+<tr data-search="{{ r.name }} {{ r.club }} {{ r.competition }}"><td>{{ r.rank|default("—") }}</td><td>{{ m.person(r.uid,r.name) }}<div><a href="{{ url_for('world.club',uid=r.team) }}">{{ r.club }}</a> · {{ r.competition }}</div></td><td>{{ r.starts }}</td><td>{{ r.minutes }}</td>
+{% if profile=="save" %}
+<td>{{ r.shots_total }}</td><td title="{{ r.measured_starts }} starts · {{ r.measured_minutes }} minutes">{{ r.shots }}</td>
+<td>{{ '%.2f'|format(r.expected) if r.expected is not none else '—' }}</td><td>{{ r.conceded if r.conceded is not none else '—' }}</td>
+{% endif %}
+{% if r.rank is defined %}
+{% for key in metrics %}<td title="{{ '%.1f'|format(r.percentiles[key]) }} percentile" data-value="{{ r[key] }}">{{ '%.2f'|format(r[key]) }}<div class="bar"><div style="width:{{ r.percentiles[key] }}%"></div></div></td>{% endfor %}
+<td data-value="{{ r.score }}"><b>{{ '%.1f'|format(r.score) }}</b></td>{% else %}<td>—</td><td>Unranked</td>{% endif %}</tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% endif %}
+{% if rows or provisional %}
+<p id="none" hidden>No matches in this group. Try a different name or lower the minimum minutes.</p>
+<script>
+(()=>{
+const table=document.querySelector('.ranking'), body=table.tBodies[0], rows=Array.from(body.rows);
+const clean=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+document.querySelector('#filter').addEventListener('input',e=>{
+ let n=0,ranked=0;
+ for(const row of rows){row.hidden=!clean(row.dataset.search).includes(clean(e.target.value.trim()));if(!row.hidden){n++;if(row.cells[0].textContent!=='—')ranked++}}
+ document.querySelector('#matches').textContent=table.classList.contains('assignments')?ranked:n;document.querySelector('#none').hidden=!!n
+});
+let current=table.rows[0].cells.length-1,dir=-1;
+for(const btn of table.querySelectorAll('button'))btn.onclick=()=>{
+ const i=+btn.dataset.index;dir=current===i?-dir:(i<2?1:-1);current=i;
+ const value=r=>Number(r.cells[i].dataset.value??r.cells[i].textContent);
+ rows.sort((a,b)=>Number(a.cells[0].textContent==="—")-Number(b.cells[0].textContent==="—")||dir*(i===1?a.dataset.search.localeCompare(b.dataset.search):value(a)-value(b)));
+ body.append(...rows);
+ for(const s of table.querySelectorAll('th span'))s.textContent='↕';
+ btn.querySelector('span').textContent=dir===1?'↑':'↓'
+}
+})();
+</script>
+{% elif profile=="fm" %}<h2>No verified league averages in this selection</h2><p>Try a lower minimum or a wider group. Role analysis remains available for recorded matches.</p>
+{% else %}<h2>No qualifying league starts</h2><p>Try a longer period, a lower minimum or a wider competition group.</p>{% endif %}
+{% endif %}
+</section>
+{% endblock %}

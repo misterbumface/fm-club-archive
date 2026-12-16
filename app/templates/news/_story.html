@@ -5,7 +5,9 @@
     <h2>{{ article.headline }}</h2>
     {% if article.standfirst %}<p class="ws-standfirst">{{ article.standfirst }}</p>{% endif %}
     <p class="ws-byline">By {% if article.writer %}<a href="{{ url_for('news.writer', writer_id=article.writer_id) }}">{{ article.byline }}</a>{% else %}{{ article.byline }}{% endif %}</p>
-    {% if not short %}<div class="ws-copy">{% for part in item.linked_body.split('\n\n') %}{% set text = part.strip() %}{% if text %}<p>{{ text|safe }}</p>{% endif %}{% endfor %}</div>
+    {% if not short %}
+    {% with story_row = article %}{% include "_highlights.html" %}{% endwith %}
+    <div class="ws-copy">{% for part in item.linked_body.split('\n\n') %}{% set text = part.strip() %}{% if text %}<p>{{ text|safe }}</p>{% endif %}{% endfor %}</div>
     {% if item.links %}<nav class="ws-story-links" aria-label="In this story"><span>In this story</span>
         {% for link in item.links %}{% if link.path %}<a href="{{ link.path }}">{{ link.label }}</a>{% else %}<em>{{ link.label }}</em>{% endif %}{% endfor %}
     </nav>{% endif %}

@@ -38,7 +38,14 @@ def serve(archive_dir: str, port: int, log_dir: str) -> None:
     from app import create_app
 
     app = create_app()
+    from app.services import replay_batch
+    threading.Thread(target=replay_batch.run, args=(app,), daemon=True, name="replay-batch").start()
     _upgrade(app)
+    from app.services import newsroom
+    with app.app_context():
+        newsroom.catch_up()
+    from app.services import idle_bios
+    threading.Thread(target=idle_bios.run, args=(app,), daemon=True, name="idle-bios").start()
     threading.Thread(target=_backups, args=(app,), daemon=True, name="backups").start()
     threading.Thread(target=_slow_fans, args=(app,), daemon=True, name="fans").start()
     threading.Thread(target=_follow_parent, args=(os.getppid(),), daemon=True, name="parent").start()
@@ -125,7 +132,7 @@ def _slow_fans(app) -> None:
     """The social feed's slow writer: fans' threads with a local model while the app runs, written a little ahead of
     their replies, which show one by one (social_fans.trickle_once says when it may write)."""
     from app.extensions import db
-    from app.services import social_fans
+    from app.services import social_fans, idle_bios
 
     log = logging.getLogger("fans")
     time.sleep(social_fans.SLOW_PAUSE)  # let the app open first
@@ -133,7 +140,8 @@ def _slow_fans(app) -> None:
         wrote = False
         try:
             with app.app_context():
-                wrote = social_fans.trickle_once(log.info)
+                with idle_bios.background_lock:
+                    wrote = social_fans.trickle_once(log.info)
                 db.session.remove()
         except Exception:  # noqa: BLE001 - the writer must not stop the app; try again later
             log.exception("the slow writer failed")

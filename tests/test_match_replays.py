@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from app.extensions import db
 from app.models import world
 from app.services import fact_check, match_replays
 from app.services.story_leads import Lead
@@ -117,7 +116,10 @@ def test_the_notebook_gives_the_build_up_and_never_an_unproven_xg_split(small_wo
     goal = facts["goals"][0]
     assert goal["scorer"] == "Sam Scorer" and goal["minute"] == "45+1" and goal["header"] == "likely"
     assert "xg" not in goal and goal["chance_xg"].startswith("0.8 for 2 attempts")
-    assert goal["delivery"] == {"kind": "cross from the wing", "by": "Sam Scorer", "from_the": "left", "metres_from_goal_line": 15}
+    assert goal["delivery"] == {"kind": "cross from the wing", "by": "Sam Scorer", "from_the": "left", "metres_from_goal_line": 15,
+                                "seconds_before_shot": 2.0}
+    assert goal["move"] == {"passes": 3, "seconds": 12.0, "passers_involved_unordered": ["Sam Scorer"],
+                            "first_recorded_action": "opposition half"}
     # a save, then the team kept the ball and crossed it (Slovakia 7-0 San Marino): not a rebound
     assert "rebound" not in goal and goal["after_a_save"]["after"] == "a save" and goal["from_a"] == "corner"
     # the saved attempt shares the group with the goal: the best chance not scored is the home side's 0.35
@@ -438,3 +440,114 @@ def test_a_cross_is_told_as_a_viewer_saw_it():
     assert words({"kind": "cross", "from_along_m": 80.0, "from_left_m": -30.0}, 105.0) == "cross from the wing"
     assert words({"kind": "cross", "from_along_m": 99.0, "from_left_m": 15.0}, 105.0) == "cross from near the byline"
     assert words({"kind": "pass", "from_along_m": 80.0, "from_left_m": 0.0}, 105.0) == "pass"
+
+def test_recorded_passers_preserve_repeated_touches(small_world, tool):
+    _season(small_world)
+    answer = _answer(small_world)
+    answer["facts"]["goals"][0]["move"]["passers_in_order"] = [SCORER] * 3
+    match_replays.keep_answer(answer)
+    with small_world.connect() as conn:
+        move = match_replays.notebook_facts(conn, 15)["goals"][0]["move"]
+    assert move["passers_in_order"] == ["Sam Scorer"] * 3
+    assert "passers_involved_unordered" not in move
+
+
+def test_text_worker_checks_source_and_skips_complete_matches(small_world, tool, monkeypatch):
+    from types import SimpleNamespace
+    from app.services import match_text
+    _season(small_world)
+
+    match_replays.ensure_tables()
+    f = _fixture(small_world)
+    folder = tool / "capture" / "careers" / match_replays.career_slug()
+    folder.mkdir(parents=True)
+    entry = dict(date=str(f["date"]), home=f["home_uid"], away=f["away_uid"], has_body=True, sha256="e"*64)
+    (folder / "index.jsonl").write_text(json.dumps(entry) + "\n{")
+    job, = match_text.candidates(tool)
+    answer = _answer(small_world)
+    with small_world.connect() as conn:
+        score = list(conn.exec_driver_sql("select home_goals,away_goals from fixtures where id=15").first())
+    answer["commentary"] = dict(fixture_id=15, score=score, format=match_replays.COMMENTARY_FORMAT,
+                                entries=[{"text": "Kick-off"}], checks=[])
+    answer["starters"] = [list(range(1, 12)), list(range(12, 23))]
+
+    def respond(*args, **kwargs):
+        answer["request_id"] = json.loads(kwargs["input"])["request_id"]
+        return SimpleNamespace(stdout=json.dumps(answer))
+
+    monkeypatch.setattr(match_text.subprocess, "run", respond)
+    assert match_text.collect(tool, dict(job, sha="wrong"), "save") == "mismatch"
+    assert match_text.collect(tool, job, "save") == "accepted"
+    assert not match_text.candidates(tool)
+    with small_world.begin() as conn:
+        assert len(match_replays.recovered_sheet(conn, 15)["teams"][0]) == 11
+        conn.exec_driver_sql("update match_replays set status='rejected' where fixture_id=15")
+        assert match_replays.recovered_sheet(conn, 15) is None
+
+
+def test_manual_report_prepares_replay_before_reading_evidence(small_world, tool, monkeypatch):
+    from app.services import match_text, story_writer
+
+    _season(small_world)
+    answer = _answer(small_world)
+
+    def prepare(fid):
+        assert fid == 15
+        match_replays.keep_answer(answer)
+
+    class StopBeforeGeneration(Exception):
+        pass
+
+    def inspect(prompt, notebook, voice):
+        assert prompt == story_writer.MATCH_PROMPT
+        facts = notebook["match_report"]["replay"]
+        assert facts["goals"][0]["move"]["passes"] == 3
+        assert [s["minute"] for s in facts["key_chances"]] == ["20", "44"]
+        assert "xg" not in facts["key_chances"][1]
+        raise StopBeforeGeneration
+
+    monkeypatch.setattr(match_text, "prepare_report", prepare)
+    monkeypatch.setattr(story_writer, "_write", inspect)
+    with pytest.raises(StopBeforeGeneration):
+        story_writer.write_match_report(15)
+
+
+def test_second_ball_told_separately_from_an_assist(small_world, tool):
+    _season(small_world)
+    answer = _answer(small_world)
+    goal = answer["facts"]["goals"][0]
+    goal.update(assist_uid=None, delivery=None, rebound=None, move={},
+                second_ball=dict(defender_uid=SCORER, action="unsuccessful pass", seconds_before_shot=1.5,
+                                 preceding_ball=dict(by_uid=SCORER, kind="corner", flank="right")))
+    match_replays.keep_answer(answer)
+    with small_world.connect() as conn:
+        line = match_replays.notebook_facts(conn, 15)["goals"][0]
+    assert "assist" not in line and "delivery" not in line
+    assert line["second_ball"]["before_that"]["kind"] == "corner"
+    assert line["second_ball"]["opponent"] == "Sam Scorer"
+
+
+def test_shot_positions_and_match_day_preference(small_world, tool):
+    from app.services import story_notebooks
+    _season(small_world)
+    day = date.fromisoformat(str(_fixture(small_world)["date"]))
+    with small_world.begin() as conn:
+        for i, (left, right) in enumerate([(10, 20), (20, 6)]):
+            save = conn.execute(world.WorldSave.__table__.insert().values(
+                file_name=f"foot-{i}", game_date=day + timedelta(days=i))).inserted_primary_key[0]
+            conn.execute(world.WorldPlayerSnapshot.__table__.insert().values(
+                person_uid=SCORER, save_id=save, left_foot=left, right_foot=right,
+                height_cm=180, weight_kg=72, attributes={}))
+    answer = _answer(small_world)
+    answer["facts"]["shots"][2].update(along_m=90.52, left_m=10.74, distance_m=18)
+    answer["facts"]["goals"][0]["distance_m"] = 18
+    match_replays.keep_answer(answer)
+    with small_world.connect() as conn:
+        replay = story_notebooks.match_notebook(conn, 15)["match_report"]["replay"]
+        assert replay == match_replays.notebook_facts(conn, 15)
+        goal = replay["goals"][0]
+        assert goal["preferred_foot"] == "right"
+        assert goal["shot_position"] == dict(area="inside the box", side="left",
+                                             metres_from_goal_line=14.5, metres_off_centre=10.7)
+        assert "preferred_foot" not in replay["key_chances"][0]
+        assert replay["key_chances"][1]["preferred_foot"] == "right"

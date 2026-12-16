@@ -604,3 +604,38 @@ def test_controversy_comes_from_the_game_once_read_and_is_carried_before():
     row = _values_row()
     assert "Controversy" not in live_sync._snapshot(row)["traits"]  # rows read before 15 Dec 2026
     assert live_sync._snapshot(row | {"controversy": "9"})["traits"]["Controversy"] == 9
+
+
+def test_league_records_follow_branch_date_and_undo(small_world, tmp_path):
+    import struct
+    from tests.test_world_pages import LEAGUE
+    from app.services.player_season_totals import import_current
+
+    _with_fixtures(small_world)
+    with small_world.begin() as c:
+        c.execute(text("update competitions set scope='league' where fm_uid=:league"), {"league": LEAGUE})
+        c.execute(text("update fixtures set competition_uid=:league where id=9001"), {"league": LEAGUE})
+    path = _live(tmp_path)
+    stats = {"played": 1, "rating": 7.1, "distance": 10000, "xg": 0.0, "goals": 1, "shirt_number": 9}
+    header = struct.pack("<HH5B", 71, 90, 1, 0, 1, 1, 0)
+    counters = bytearray(110)
+    counters[92] = 8
+    with sqlite3.connect(path) as live:
+        live.execute("insert into match_players values (?, ?, ?, 1, 0, 1, ?, ?, ?)",
+                     (CHELSEA, LIVERPOOL, "2063-07-02", MYERS, json.dumps(stats), "2063-07-02"))
+        live.execute("create table league_readings (branch, game_date, person_uid, figures)")
+        live.executemany("insert into league_readings values (?, ?, ?, ?)", [
+            (1, "2063-07-05", MYERS, header + counters),
+            (2, "2063-07-05", MYERS, header + bytes(110)),
+            (1, "2063-07-04", MYERS, header + bytes(110))])
+    r = live_sync.apply(small_world, path, SAVE + ".fm")
+    assert r.league_added == 1
+    assert live_sync.apply(small_world, path, SAVE + ".fm").count == 0
+    with small_world.begin() as c:
+        assert c.exec_driver_sql("select progressive_passes from player_league_totals").scalar() == 8
+        data = (b"\x03\x01tad.\x0f\x00\x01" + struct.pack("<I", 37) + bytes(17)
+                + b"\x01\x06" + header + bytes(16) + counters + bytes(2))
+        assert import_current(c, r.live_date, saved=data, people={37: MYERS}) == 0
+    live_sync.undo_last(small_world)
+    with small_world.connect() as c:
+        assert c.exec_driver_sql("select count(*) from player_league_totals").scalar() == 0

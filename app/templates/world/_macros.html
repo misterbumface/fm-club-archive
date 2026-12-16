@@ -8,8 +8,8 @@
 {%- set t = teams.get(uid) -%}
 {%- if t -%}
 <a class="team" href="{{ team_href(uid, t, season) }}">
-  {%- if not right and crest_url(t) %}<img src="{{ crest_url(t) }}" alt="">{% endif %}<span>{{ t.name }}</span>
-  {%- if right and crest_url(t) %}<img src="{{ crest_url(t) }}" alt="">{% endif %}</a>
+  {%- if not right and crest_url(t) %}<img loading="lazy" decoding="async" src="{{ crest_url(t) }}" alt="">{% endif %}<span>{{ t.name }}</span>
+  {%- if right and crest_url(t) %}<img loading="lazy" decoding="async" src="{{ crest_url(t) }}" alt="">{% endif %}</a>
 {%- else -%}<span class="muted">—</span>{%- endif -%}
 {%- endmacro %}
 
@@ -20,7 +20,7 @@
 {%- endmacro %}
 
 {% macro face(uid) -%}
-{%- set src = face_url(uid) -%}{% if src %}<img class="face" src="{{ src }}" alt="">{% else %}<span class="face empty"></span>{% endif %}
+{%- set src = face_url(uid) -%}{% if src %}<img loading="lazy" decoding="async" class="face" src="{{ src }}" alt="">{% else %}<span class="face empty"></span>{% endif %}
 {%- endmacro %}
 
 {% macro person(uid, name) -%}
@@ -40,7 +40,7 @@
 
 {% macro trophy_card(card, competitions, teams, silver=False) -%}
 <div class="trophy">{% if card.count > 1 %}<span class="count"{% if silver %} style="background:var(--silver)"{% endif %}>×{{ card.count }}</span>{% endif %}
-  {% if trophy_url(card.competition_uid) %}<img src="{{ trophy_url(card.competition_uid) }}" alt="">{% else %}<div class="ph">{{ '🥈' if silver else '🏆' }}</div>{% endif %}
+  {% if trophy_url(card.competition_uid) %}<img loading="lazy" decoding="async" src="{{ trophy_url(card.competition_uid) }}" alt="">{% else %}<div class="ph">{{ '🥈' if silver else '🏆' }}</div>{% endif %}
   <div class="name">{{ competitions.get(card.competition_uid, {}).get('short_name', 'Unknown') }}</div>
   <div class="when" title="{{ card.seasons|join(', ') }}">{{ card.seasons[0] }}{% if card.count > 1 %} – {{ card.seasons[-1] }}{% endif %}</div>
   <div class="when">{% for t in card.teams %}{{ teams.get(t, {}).get('name', '') }}{% if not loop.last %}, {% endif %}{% endfor %}</div>
@@ -191,7 +191,7 @@
   </svg>
   {% for b in players %}<a class="pitch-player" style="left:{{ b.x }}%;top:{{ b.y }}%" href="{{ url_for('world.person', uid=b.person_uid) if b.person_uid else '#' }}">
     {% set face = face_url(b.person_uid) if b.person_uid else None %}
-    {% if face %}<img src="{{ face }}" alt="">{% else %}<span class="pitch-dot">{{ b.shirt_number or (b.name or '?')[:1] }}</span>{% endif %}
+    {% if face %}<img loading="lazy" decoding="async" src="{{ face }}" alt="">{% else %}<span class="pitch-dot">{{ b.shirt_number or (b.name or '?')[:1] }}</span>{% endif %}
     {% set parts = (b.name or 'unknown').split(' ', 1) %}
     <span class="pitch-name">{% if b.shirt_number and face %}<b class="pitch-shirt">{{ b.shirt_number }}</b> {% endif %}{{ (parts[0][:1] ~ '. ' ~ parts[1]) if small and parts|length > 1 else (b.name or 'unknown') }}</span>
     {% if b.meta %}<span class="pitch-meta">{{ b.meta }}</span>{% endif %}</a>{% endfor %}

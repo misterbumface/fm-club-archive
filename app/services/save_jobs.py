@@ -314,6 +314,8 @@ def _import(path: Path, make_editions: bool, set_status, min_days: int | None = 
         raise
     match_replays.capture_after_import(path, progress=lambda text: set_status(f"Importing {path.name}: {text}"), snapshot=snapshot)
 
+    from app.services import match_text
+    match_text.schedule()
     social_feed.make_posts(progress=set_status)  # templates only: a second or two (nothing when the feed is off)
     if not make_editions:
         set_status(f"Done: imported {path.name} (game date {result.game_date:%-d %B %Y}).")

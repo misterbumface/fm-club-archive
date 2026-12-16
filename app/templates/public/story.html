@@ -11,6 +11,7 @@
     {% if a.standfirst %}<p class="stand">{{ a.standfirst }}</p>{% endif %}
     <div class="by">By {{ a.byline }}{% if a.issue.outlet %} · {{ a.issue.outlet.name }}{% endif %} · {{ story_day(a).strftime('%-d %B %Y') }}</div>
     {% if picture(a) %}<figure>{{ p.image(a) }}{% if a.image_caption %}<figcaption>{{ a.image_caption }}</figcaption>{% endif %}</figure>{% endif %}
+    {% with story_row = a %}{% include "_highlights.html" %}{% endwith %}
     <div class="body">{{ paragraphs(a.body) }}</div>
     {% if related %}<ul class="related">{% for r in related %}<li><span class="muted">{{ r.label }}:</span> <a href="{{ story_url(r.article) }}">{{ r.article.headline }}</a></li>{% endfor %}</ul>{% endif %}
   </article>

@@ -1,0 +1,79 @@
+<div class="chronicle">
+{% if decades %}
+  {% set best = decades|max(attribute='count') %}
+  <section class="vault" aria-label="Honours by decade">
+    <header><div><div class="folio">{{ team.name }} &nbsp; / &nbsp; Honours by decade</div>
+      <h2>{{ decades|sum(attribute='count') }} trophies</h2></div>
+      <div class="vault-note">By season start &nbsp; · &nbsp; Select a decade</div>
+    </header>
+    <div class="decade-scroll"><div class="decades">
+    {% for d in decades %}
+      <button type="button" class="decade" aria-controls="cups-{{ d.year }}" aria-pressed="{{ 'true' if d == best else 'false' }}" {% if not d.count %}disabled{% endif %}>
+        <span>{{ d.count or '–' }}</span><i style="height:{{ (78 * d.count / best.count)|round|int }}px"></i>{{ d.year }}s
+      </button>
+    {% endfor %}
+    </div></div>
+    <div aria-live="polite">
+    {% for d in decades if d.count %}
+      <div class="haul" id="cups-{{ d.year }}" {% if d != best %}hidden{% endif %}>
+        <div class="haul-date">{{ d.year }}s<small>{{ d.count }} {{ 'trophy' if d.count == 1 else 'trophies' }}</small></div>
+        <div class="haul-list">
+        {% for uid, labels in d.cups.items() %}
+          <div class="haul-item">
+            {% set cup = trophy_url(uid) %}
+            {% if cup %}<img loading="lazy" src="{{ cup }}" alt="">{% else %}<b>×{{ labels|length }}</b>{% endif %}
+            <div>{{ m.comp(uid, competitions, short=True) }}<small>{{ labels|join(' · ') }}</small></div>
+          </div>
+        {% endfor %}
+        </div>
+      </div>
+    {% endfor %}
+    </div>
+  </section>
+{% endif %}
+{% if about_summary or about_sections %}
+  <div class="chronicle-intro">
+    <div>{% if badge %}<img src="{{ badge }}" alt="" loading="lazy">{% endif %}<div class="folio">Club history</div><h2>{{ team.name }}</h2></div>
+    <div>{% for paragraph in about_summary %}<p class="about-summary">{{ paragraph }}</p>{% endfor %}</div>
+  </div>
+  {% if about_sections|length > 1 %}
+  <div class="chapter-index" role="group" aria-label="Jump to chapter">
+    {% for ch in about_sections %}<button type="button" aria-controls="era-{{ loop.index }}"><b>{{ '%02d'|format(loop.index) }}</b>{{ ch.heading or 'Opening' }}</button>{% endfor %}
+  </div>
+  {% endif %}
+  {% for ch in about_sections %}
+  <article class="era" id="era-{{ loop.index }}" tabindex="-1">
+    <aside><div class="era-marker">
+      <div class="folio">Chapter {{ '%02d'|format(loop.index) }}</div>
+      {% if ch.stamp %}<div class="era-date">{{ ch.stamp }}</div>{% endif %}
+      {% if ch.person %}
+        {% set uid, name, note = ch.person %}
+        {% set face = face_url(uid) %}
+        <a class="cameo" href="{{ url_for('world.person', uid=uid) }}">
+          {% if face %}<img loading="lazy" src="{{ face }}" alt="">{% endif %}
+          <strong>{{ name }}</strong><small>{{ note }}</small>
+        </a>
+        {% for spell in ch.spells %}
+        <div class="spell">
+          <strong>{{ spell.started|string|truncate(4, True, '', 0) }}–{{ spell.ended|string|truncate(4, True, '', 0) }}</strong>
+          <div class="spell-line" aria-hidden="true"><i style="flex:{{ spell.won }}"></i><i style="flex:{{ spell.drawn }}"></i><i style="flex:{{ spell.lost }}"></i></div>
+          <span>{{ spell.won }} wins · {{ spell.drawn }} draws · {{ spell.lost }} losses</span>
+        </div>
+        {% endfor %}
+      {% elif loop.first and ground %}
+        <img class="era-ground" loading="lazy" src="{{ ground }}" alt="{{ team.name }} stadium">
+      {% elif ch.stamp %}
+        {% for h in honours if ch.stamp in h.seasons %}
+          {% if loop.first %}<div class="cameo">{% if trophy_url(h.competition_uid) %}<img loading="lazy" src="{{ trophy_url(h.competition_uid) }}" alt="">{% endif %}
+          {{ m.comp(h.competition_uid, competitions, short=True) }}<small>Winners · {{ ch.stamp }}</small></div>{% endif %}
+        {% endfor %}
+      {% endif %}
+    </div></aside>
+    <div class="era-text">{% if ch.heading %}<h3>{{ ch.heading }}</h3>{% endif %}
+      {% for paragraph in ch.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}
+    </div>
+  </article>
+  {% endfor %}
+{% elif not decades %}<p class="muted">No club story or dated honours yet.</p>{% endif %}
+</div>
+{% include "world/_timeline_controls.html" %}

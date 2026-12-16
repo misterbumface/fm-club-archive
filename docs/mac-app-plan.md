@@ -1,5 +1,7 @@
 # The Mac app
 
+Current guide · [Desktop background writing](lazy-writer.md)
+
 **Goal:** "FM Club Archive.app", opened with a double-click. No Python, no terminal, no launchd services,
 no `.env` file. Each game has its own archive. You choose the game folder and the save in the app.
 

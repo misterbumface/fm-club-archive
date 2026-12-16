@@ -1,5 +1,7 @@
 # Goal labels: the game's own words against the save's shot events
 
+Current guide · [Match playback and speed estimates](replays.md)
+
 Started 2 Nov 2026. Goal: learn what the highlight events in `match_stats_cfg.dat` say about each shot (header, volley,
 free kick, cross, distance), so the papers can tell how a goal was scored as a fact the fact checker can check. Nothing is
 built on these codes until each one has at least five labelled matches and no misses.

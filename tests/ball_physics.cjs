@@ -1,0 +1,21 @@
+// Run with node tests/ball_physics.cjs
+const assert=require('node:assert/strict');
+const p=require('../app/templates/public/_ball_physics.js');
+const near=(x,y)=>assert.ok(Math.abs(x-y)<1e-8, x+' vs '+y);
+const rows=[[0,95,0,0],[.25,100,0,0],[.5,105,0,0],[.75,106,1,0]];
+const plan=p.flight(rows,105);
+assert.equal(plan.kmh,72);
+near(plan.cross,.5);
+assert.ok(p.position(plan,.125)[0]>97.5);
+for(const [t,x,y] of rows)assert.deepEqual(p.position(plan,t),[x,y]);
+near(p.loft(0,0,.5,1),9.81/8);
+const saved=p.flight([[0,99,0],[.25,102,4],[.75,108,4]],105);
+near(saved.cross,.5);
+assert.equal(saved.kmh,58);
+assert.deepEqual(p.position(saved,.5),[105,4]);
+assert.equal(p.label(p.flight([[0,95,0],[.01,106,0]],105)),'');
+assert.equal(p.flight([[0,95,0],[0,105,0]],105),null);
+assert.equal(p.flight([[0,95,0],[.25,100,0]],105),null);
+assert.equal(p.tactical(null,{path:[[0,90,0],[1,102,0]],seconds:.6},100).kmh,72);
+assert.equal(p.label(p.tactical(null,null,105)),'');
+assert.ok(p.untrackedSeconds(10)<p.untrackedSeconds(20));

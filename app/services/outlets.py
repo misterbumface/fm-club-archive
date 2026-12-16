@@ -76,6 +76,10 @@ def ensure_outlets() -> list[Outlet]:
             for order, row in enumerate(staff):
                 db.session.add(Writer(outlet=outlet, sort_order=order, active=True, **row))
             added = True
+    from app.services.writer_backgrounds import initialise
+
+    for writer in Writer.query.filter(Writer.person_uid.is_(None)).all():
+        added = initialise(writer) or added
     if added:
         db.session.commit()
     return outlets

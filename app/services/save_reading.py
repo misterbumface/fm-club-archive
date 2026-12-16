@@ -208,6 +208,10 @@ def read_save(path: Path, lang_db: Path, progress: Callable[[str], None], worker
 
 
 def _finish(save: fm_save.FmSave, found: dict[str, Any]) -> dict[str, Any]:
+    if "player_stats.dat" in save.names():
+        data = save.read("player_stats.dat")
+        if data[:8] == b"\x03\x01tad.\x0f\x00":
+            found["league_stats"] = data
     if "fixtures" not in found:
         found["fixtures"] = list(fm_save.iter_all_fixtures(save.read("fix_man.dat")))
     uids = set(found["people"]) | {player.uid for player in found["players"]}

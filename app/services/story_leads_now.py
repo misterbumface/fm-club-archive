@@ -209,7 +209,7 @@ def _result_line(w, f: dict) -> str:
 
 
 def _league_record(w, team: int, league: int, day: str, until_words: str = "up to and with this game") -> str | None:
-    """A club's league season up to and with one game day: the record, every defeat and draw, and the run since the last
+    """A club's league season up to and with one game day: the record, every win, defeat and draw, and the run since the last
     defeat. A report once gave Chelsea a defeat at Manchester City they had won 4-0 (6 Feb 2064); a preview said they had
     "not lost all season bar one draw" (3 Feb 2064)."""
     start, _ = _window(w, league)
@@ -224,11 +224,12 @@ def _league_record(w, team: int, league: int, day: str, until_words: str = "up t
     since = next((i for i in range(len(games) - 1, -1, -1) if games[i] in lost), None)
     run = len(games) if since is None else len(games) - 1 - since
     words = (f"{w.name(team)} in this league this season, {until_words}: played {len(games)}, won {len(won)}, drawn {len(drawn)}, "
-             f"lost {len(lost)}. The defeats: {'; '.join(_result_line(w, f) for f in lost) or 'none'}. "
+             f"lost {len(lost)}. The wins: {'; '.join(_result_line(w, f) for f in won) or 'none'}. "
+             f"The defeats: {'; '.join(_result_line(w, f) for f in lost) or 'none'}. "
              f"The draws: {'; '.join(_result_line(w, f) for f in drawn) or 'none'}. ")
     words += (f"Unbeaten in all {run} league games this season." if since is None
               else f"{run} league games unbeaten since the last defeat." if run else "This game was a defeat.")
-    return words + " These are all of their league results that are not wins: never tell another."
+    return words + " These are all their league results in this period."
 
 
 def _next_in_competition(w, f: dict) -> bool:

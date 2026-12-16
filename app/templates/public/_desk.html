@@ -1,0 +1,44 @@
+{% if desk %}
+{% if commissioned %}<details class="desk-alt"><summary>Automated match report</summary>{% endif %}
+<article class="desk-copy">
+  <header><span>Match desk</span> · Automated {{ 'result' if desk.brief else 'report' }}</header>
+  <h3>{{ desk.title }}</h3>
+  <p class="desk-lead">{{ desk.lead }}</p>
+  {% for m in desk.moments %}
+    <div class="desk-moment">
+      {% if m.score %}<div class="desk-score"><b>{{ m.score }}</b> {{ m.minute }}
+        {% if m.watch is defined and m.watch is not none %}<button type="button" data-desk-goal="{{ m.watch }}" aria-expanded="false" aria-label="Watch goal at {{ m.minute }}">▶ Watch goal</button>{% endif %}
+      </div>{% endif %}
+      <p>{{ m.text }}</p>
+    </div>
+  {% endfor %}
+  {% if desk.analysis %}<p>{{ desk.analysis }}</p>{% endif %}
+  {% if desk.context %}<p>{{ desk.context }}</p>{% endif %}
+  {% if desk.star %}<aside class="desk-star"><div><small>{{ desk.star.label }}</small><strong>{{ desk.star.name }}</strong>
+    {% if desk.star.detail %}{{ desk.star.detail }}{% endif %}</div><b>{{ desk.star.rating }}</b></aside>{% endif %}
+  {% if desk.chart %}{% set chart=desk.chart %}
+  <figure class="desk-plot">
+    <figcaption>Expected goals <small> · cumulative xG</small></figcaption>
+    <div class="desk-legend">{% for team in desk.teams %}<span>{{ team }} <b>{{ chart.totals[loop.index0] }}</b></span>{% endfor %}</div>
+    <svg viewBox="0 -6 600 158" preserveAspectRatio="none" role="img" aria-label="Expected goals by minute. Circles mark goals.">
+      <path d="M0 0 H600 M0 72 H600 M0 144 H600 M{{ chart.half }} 0 V144" fill="none" stroke="currentColor" opacity=".18"/>
+      {% for line in chart.paths %}<path d="{{ line }}" fill="none" stroke="var(--line{{ loop.index0 }})" stroke-width="2.6" vector-effect="non-scaling-stroke" />{% endfor %}
+      {% for e in chart.events if e.goal %}<circle cx="{{ e.x }}" cy="{{ e.y }}" r="5" stroke="white" stroke-width="1.5" fill="var(--line{{ e.side }})"/>{% endfor %}
+      <path class="desk-cursor" d="M0 0 V144" stroke="currentColor" stroke-dasharray="4 3" opacity=".55" />
+    </svg>
+    <div class="desk-axis"><span>Kick-off</span><span style="left:{{ chart.half / 6 }}%">HT</span><span>FT</span></div>
+    <div class="desk-inspect">
+      <button type="button" aria-label="Previous shot">‹</button>
+      <output aria-live="polite"></output>
+      <button type="button" aria-label="Next shot">›</button>
+    </div>
+    <script type="application/json" class="desk-events">{{ chart.events|tojson }}</script>
+  </figure>
+  {% endif %}
+  {% if desk.upcoming %}<div class="desk-next"><strong>Up next</strong>
+    {% for match in desk.upcoming %}<div>{{ match.team }} v {{ match.opponent }} ({{ match.venue }}) · {{ match.date }}</div>{% endfor %}
+  </div>{% endif %}
+</article>
+{% if commissioned %}</details>{% endif %}
+<script>{% include 'public/_desk.js' %}</script>
+{% endif %}

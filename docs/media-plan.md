@@ -1,5 +1,7 @@
 # The media: the world told as news (draft for approval)
 
+Current guide · [Newsroom and supporter memory](newsroom.md)
+
 Status: draft, 15 October 2026.
 
 The archive is the record; the media are how the world is read. Every import of a save

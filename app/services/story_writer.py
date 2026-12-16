@@ -85,8 +85,12 @@ ARTICLE_RULES = (
     "When the notebook gives how_the_goals_went_in, a goal's kind of shot (a header, a volley, a drive, a shot with the "
     "foot), its height and whether it went through the middle or near a post come from it alone, in a paper's words ('headed "
     "in from close range' only when it is a header); never call a header a shot or a shot a header, never give a distance "
-    "in yards or metres. The build-up is not known: you may give one that fits the shot (a header from a cross), never one "
-    "that contradicts it. "
+    "in yards or metres. Tell the build-up only from this game's explicit goal evidence. Bring a distinctive delivery to life "
+    "when supplied, especially in eyewitness_details. Separate the passer's technique from the finish. "
+    "Use key_chances for significant saves and misses in the matching game only. "
+    "Use shooting positions for context. A preferred foot never proves contact, curl or technique. "
+    "An assist alone tells you nothing about trajectory or technique. Never invent a pass, deflection, "
+    "loose ball or body part. Without evidence, go straight to the scorer and time. "
     "Morale, happiness, fitness and character are told in words, the way a club or a newspaper would put them; never as a "
     "score or a scale (no 'seven out of twenty'), which belongs to the game's screens, not to the world. "
 ) + _CRAFT
@@ -127,6 +131,10 @@ MATCH_PROMPT = (
     "headings. Tell the match through its goals in order (minute, scorer, team), extra time and penalties if there were "
     "any, and what was at stake: the round, the edition, each team's form and league position before the day, the head "
     "to head, and what the winner meets next when the notebook gives next_round (with the aggregate of a second leg). "
+    "When match_report.replay is present, trace the decisive goal through the recorded move and final delivery. "
+    "Use eyewitness_details only for the matching pass. Distinguish the passer's technique from the finish. "
+    "Describe the shooting position when useful. Never infer the foot used or curl from a preferred foot or angle. "
+    "Use key_chances for turning points. Never invent touches, trajectories or a keeper's identity. "
     "Say who the scorers are (age, nationality, position) only where the notebook gives it. Let the game's match report "
     "shape the story: who had the ball and the better chances, the Player of the Match and the stand-out players, red "
     "cards and injuries and when they came, chances missed and shots that hit the woodwork. Pick the few numbers that "
@@ -577,12 +585,12 @@ def api_error(response) -> StoryError:
 
 
 def request_json(model: str, key: str, messages: list[dict], temperature: float = 0.5, retry: bool = True,
-                 max_tokens: int = MAX_TOKENS) -> dict:
+                 max_tokens: int = MAX_TOKENS, *, transport=requests) -> dict:
     """The model's answer, a JSON object; an answer that is not JSON is asked for once more."""
     url, headers, payload = ai_request_config(model=model, api_key=key, messages=messages, max_tokens=max_tokens,
                                               temperature=temperature, response_format={"type": "json_object"})
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=ai_timeout(model, TIMEOUT_SECONDS))
+        response = transport.post(url, headers=headers, json=payload, timeout=ai_timeout(model, TIMEOUT_SECONDS))
     except requests.RequestException as exc:
         raise StoryError(f"The AI model could not be reached: {exc}") from exc
     if response.status_code != 200:
@@ -599,7 +607,7 @@ def request_json(model: str, key: str, messages: list[dict], temperature: float 
             raise StoryError("The AI model's answer was not a text.") from exc
         again = messages + [{"role": "assistant", "content": content[:4000]},
                             {"role": "user", "content": 'Answer again, only with a JSON object: {"text": "..."}.'}]
-        return request_json(model, key, again, temperature, retry=False, max_tokens=max_tokens)
+        return request_json(model, key, again, temperature, retry=False, max_tokens=max_tokens, transport=transport)
     if not isinstance(answer, dict):
         current_app.logger.warning("AI answer not a JSON object: %r", content[:300])
         raise StoryError("The AI model's answer was not a text.")
@@ -694,6 +702,12 @@ CLUB_PROMPT = (
     "(for example 'Before 2022', 'The Dimario era', 'European record', 'Records and players', 'Rivalries', 'Ownership "
     "and finances', 'The present'), a blank line before the prose, paragraphs under 90 words with a blank line between "
     "them. Plain text: no Markdown, bullets, title or preamble.\n\n"
+    'For a graphical timeline, preferably return history as an array of chapters instead of a string. '
+    'Each chapter has {"heading":"...", "paragraphs":["..."], "event":null}. For a managerial appointment '
+    'replace null with {"manager":"exact name","from":"exact start date"} copied from managers. For a trophy '
+    'use {"competition":"exact name","season":"exact label"} from honours. Use an event only when it opens '
+    'the chapter. Include the manager’s full name in the heading for a tenure. Keep dates out of headings '
+    'when using an event. Use null for thematic chapters.\n\n'
     "WHAT TO COVER, where the notebook holds it: the club's origins and ground (club_background); its eras season by "
     "season in outline, with the trophies and the years they were won (honours, seasons); its runs of titles "
     "(longest_run, latest_run); its notable finals, won and lost, one sentence each with the score (great_finals); its "
@@ -756,17 +770,19 @@ def _club_text_of(text: ClubText) -> str:
     return "\n\n".join(part.strip() for part in (text.profile_summary, text.historical_context) if part and part.strip())
 
 
-def write_club_text(club_uid: int) -> ClubText:
+def write_club_text(club_uid: int, *, background=None) -> ClubText:
     """A new "About the club" (a summary and a factual history) from the club's notebook; the text it replaces is
     kept as an earlier version (kind "club", year 0), the curator's own as well. It takes no voice: it is the
     club's reference history, not a story."""
+    from app.services.club_timeline import compose
+
     with _connect() as connection:
         notebook = story_notebooks.club_notebook(connection, club_uid)
     if notebook is None:
         raise StoryError("This club is not in the world database.")
     if not notebook["seasons"]:
         raise StoryError("The save has no league seasons for this club, so there is nothing to write from.")
-    model = get_deepseek_model()
+    model = background.model if background else get_deepseek_model()
     key = resolve_ai_api_key(None, model=model)
     if not key:
         raise StoryError("No API key is set for the AI model chosen in Settings.")
@@ -774,8 +790,9 @@ def write_club_text(club_uid: int) -> ClubText:
                 {"role": "user", "content": json.dumps(notebook, ensure_ascii=False, default=str)}]
     summary, history, faults = "", "", []
     for _ in range(2):
-        answer = request_json(model, key, messages)
-        summary, history = (str(answer.get(k) or "").strip() for k in ("summary", "history"))
+        answer = request_json(model, key, messages, **({"transport": background} if background else {}))
+        summary = str(answer.get("summary") or "").strip()
+        history = compose(answer.get("history"), notebook)
         if not summary or not history:
             raise StoryError("The AI model's answer was not a summary and a history.")
         faults = text_faults(f"{summary}\n\n{history}", notebook)
@@ -788,7 +805,7 @@ def write_club_text(club_uid: int) -> ClubText:
         raise StoryError("The AI model's second draft still had faults: " + "; ".join(hard_faults(faults)[:5]))
     if faults:
         current_app.logger.info("club history kept with style faults: %s", "; ".join(faults))
-    text = db.session.get(ClubText, club_uid) or ClubText(club_uid=club_uid)
+    text = (None if background else db.session.get(ClubText, club_uid)) or ClubText(club_uid=club_uid)
     if _club_text_of(text):
         db.session.add(StoryVersion(kind="club", subject_uid=club_uid, year=0, text=_club_text_of(text),
                                     source=text.source or "curator", model=text.model, written_at=text.written_at or _now()))
@@ -861,11 +878,14 @@ def write_match_report(fixture_id: int, replace_own: bool = False, voice: str | 
             raise StoryError("This match is not in the world database.")
         if fixture["home_goals"] is None:
             raise StoryError("This match is not played yet.")
-        notebook = story_notebooks.match_notebook(connection, fixture_id)
-    prompt = MATCH_PROMPT if notebook.get("match_report") else MATCH_SUMMARY_PROMPT
     existing = match_report_of(fixture)
     if existing and existing.source in (CURATOR, GAME) and not replace_own:
         raise StoryError("This match already has a report written by you or by the game; confirm to replace it.")
+    from app.services import match_text
+    match_text.prepare_report(fixture_id)
+    with _connect() as connection:
+        notebook = story_notebooks.match_notebook(connection, fixture_id)
+    prompt = MATCH_PROMPT if notebook.get("match_report") else MATCH_SUMMARY_PROMPT
     text, _model = _write(prompt, notebook, voice)
     report = existing or MatchText(date=date.fromisoformat(str(fixture["date"])), home_uid=fixture["home_uid"],
                                    away_uid=fixture["away_uid"], kind=REPORT)

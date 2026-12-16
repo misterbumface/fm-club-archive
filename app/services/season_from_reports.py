@@ -27,7 +27,7 @@ def current_seasons(game_date: date) -> tuple[int, int]:
     return (game_date.year if game_date.month >= 7 else game_date.year - 1), game_date.year
 
 
-def fill_current_seasons(connection: Connection, game_date: date) -> int:
+def fill_current_seasons(connection: Connection, game_date: date, *, undo_log=None) -> int:
     """Fill the current season's player_seasons rows from the match reports; the number of rows written."""
     summer, calendar_year = current_seasons(game_date)
     calendar = {r[0] for r in connection.execute(text(
@@ -83,6 +83,11 @@ def fill_current_seasons(connection: Connection, game_date: date) -> int:
         for other in have[1:]:  # a second spell's row: its games are in the reports' totals now
             rows.append({**other, **{name: 0 for name in FIGURES}, "as_of": game_date})
     table = world.WorldPlayerSeason.__table__
+    if undo_log is not None:
+        for row in rows:
+            key = [row[k] for k in ("person_uid", "team_uid", "season_start", "kind", "seq")]
+            previous = next((x for x in saved[tuple(key[:4])] if x["seq"] == key[4]), None)
+            undo_log.append(("season refresh", [*key, previous]))
     from app.services.save_import import _upsert
 
     _upsert(connection, table, rows, ["person_uid", "team_uid", "season_start", "kind", "seq"])

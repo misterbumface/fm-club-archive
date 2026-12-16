@@ -76,8 +76,20 @@ def competitions(connection: Connection, uids) -> dict[int, dict]:
 
 def league_uids(connection: Connection) -> set[int]:
     """Competitions that are some club's league (from the season statistics)."""
-    return {r[0] for r in connection.execute(text(
-        "select distinct league_uid from player_seasons where kind = 1 and league_uid is not null"))}
+    # Read-only archives can predate the partial index.
+    if not connection.exec_driver_sql("select 1 from sqlite_master where name='ix_player_seasons_league'").scalar():
+        return set(connection.exec_driver_sql(
+            "select distinct league_uid from player_seasons where kind=1 and league_uid is not null").scalars())
+    # Jump between distinct index keys instead of scanning a row per player per season.
+    return set(connection.exec_driver_sql("""
+        with recursive leagues(uid) as (
+            select min(league_uid) from player_seasons where kind = 1 and league_uid is not null
+            union all
+            select (select min(league_uid) from player_seasons
+                    where kind = 1 and league_uid is not null and league_uid > leagues.uid)
+            from leagues where uid is not null
+        ) select uid from leagues where uid is not null
+    """).scalars())
 
 
 def edition_seasons(season_label_text: str, year: int) -> list[int]:
@@ -405,7 +417,7 @@ def club_season(connection: Connection, team_uid: int, season: int) -> dict:
                                  "where p.team_uid = :t and p.place <= 2 and e.decided_on between :s and :e2",
                      t=team_uid, s=start, e2=str(date.fromisoformat(end) + timedelta(days=62)))
     finals = []
-    leagues = league_uids(connection)
+    leagues = league_uids(connection) if editions else set()
     for x in editions:
         if x["competition_uid"] in leagues:
             continue  # a league is decided by its last game, not a final
@@ -577,6 +589,37 @@ _LINES = (("GK", "Goalkeeper", ("GK",)), ("D", "Defender", ("D (R)", "D (L)", "D
 _SIDES = {"R": "Right", "L": "Left", "C": "Centre"}
 PLAYABLE = 15  # a rating the game lists among a player's positions
 SMALL_PITCH_SPOTS = PITCH_SPOTS | {"SW": (50, 88.5), "GK": (50, 96)}  # labels, not faces: room for both behind the defence
+
+
+def preferred_feet(connection: Connection, fixture_id: int, uids) -> dict:
+    """Use only profiles already available on match day. Do not infer the striking foot."""
+    ids = {int(uid) for uid in uids if uid}
+    if not ids:
+        return {}
+    from sqlalchemy import bindparam
+    from sqlalchemy.exc import OperationalError
+    query = text("""
+        select ps.person_uid, ps.left_foot, ps.right_foot
+        from player_snapshots ps join saves s on s.id=ps.save_id
+        join fixtures f on f.id=:fixture
+        where ps.person_uid in :ids and s.game_date <= f.date
+          and ps.left_foot between 1 and 20 and ps.right_foot between 1 and 20
+        order by s.game_date, s.id
+    """).bindparams(bindparam("ids", expanding=True))
+    result = {}
+    try:
+        for uid, left, right in connection.execute(query, {"fixture": fixture_id, "ids": sorted(ids)}):
+            if min(left, right) >= PLAYABLE:
+                result[uid] = "either"
+            elif left != right:
+                result[uid] = "left" if left > right else "right"
+            else:
+                result.pop(uid, None)
+    except OperationalError as error:
+        if not any(msg in str(error) for msg in ("no such column", "no such table")):
+            raise
+        return {}
+    return result
 
 
 def position_level(rating: int) -> str:
@@ -1003,12 +1046,15 @@ def _split_by_head_to_head(table: list[dict], fixtures: list[dict]) -> list[dict
     return out
 
 
-def club_overview(connection: Connection, team_uid: int) -> dict:
+def club_overview(connection: Connection, team_uid: int, *, history: bool = True) -> dict:
     seasons = []
     for season in club_seasons(connection, team_uid):
         league = _one(connection, "select league_uid, count(*) n from player_seasons where team_uid = :t and season_start = :s and kind = 1 "
                                   "and league_uid is not null group by 1 order by n desc limit 1", t=team_uid, s=season)
         if not league:
+            continue
+        if not history:
+            seasons.append({"season": season, "league_uid": league["league_uid"]})
             continue
         start, end = league_window(connection, league["league_uid"], season)
         table = league_table(connection, league["league_uid"], start, end)
@@ -1026,8 +1072,8 @@ def club_overview(connection: Connection, team_uid: int) -> dict:
                "group by 1 order by {} desc limit 15")
     return {
         "honours": club_honours(connection, team_uid), "seasons": seasons,
-        "top_scorers": _rows(connection, leaders.format("goals"), t=team_uid),
-        "most_apps": _rows(connection, leaders.format("apps"), t=team_uid),
+        "top_scorers": _rows(connection, leaders.format("goals"), t=team_uid) if history else [],
+        "most_apps": _rows(connection, leaders.format("apps"), t=team_uid) if history else [],
         "players": connection.execute(text("select count(distinct person_uid) from player_seasons where team_uid = :t "
                                            "and starts + substitute_appearances > 0"), {"t": team_uid}).scalar(),
         "recent": _rows(connection, "select * from fixtures where (home_uid = :t or away_uid = :t) and home_goals is not null "
@@ -1671,17 +1717,26 @@ REPORT_TOTALS = ("shots", "shots_on_target", "xg", "clear_cut_chances", "key_pas
 
 
 def match_report(connection: Connection, fixture_id: int) -> dict | None:
-    """The game's detailed report of a match, when a save brought one: both sides with their
+    """The game's detailed report of a match, from the save or live sync: both sides with their
     totals and players, the Player of the Match and the referee."""
     report = _one(connection, "select r.*, p.name as player_of_the_match from match_reports r "
                               "left join people p on p.fm_uid = r.player_of_the_match_uid where r.fixture_id = :id", id=fixture_id)
-    if report is None:
-        return None
     sides = {row["side"]: dict(row) for row in _rows(connection, "select * from match_teams where fixture_id = :id", id=fixture_id)}
+    if report is None:
+        if set(sides) != {0, 1}:
+            return None
+        # The watcher supplies team and player rows independently of the save header.
+        report = dict(fixture_id=fixture_id, minutes=None, stadium=None, referee_uid=None, referee_name=None,
+                      player_of_the_match_uid=None, player_of_the_match=None, as_of=sides[0].get("as_of"))
     players = _rows(connection, "select m.*, p.name from match_players m left join people p on p.fm_uid = m.person_uid "
                                 "where m.fixture_id = :id order by m.side, m.seq", id=fixture_id)
+    if report["minutes"] is None and any(
+        sum(p["side"] == side and p["played"] and p["seq"] < 11 for p in players) != 11 for side in (0, 1)
+    ):
+        return None  # incomplete live rows would make partial sums look like team totals
     for player in players:  # the game shows no rating for a few minutes on the pitch
-        on_pitch = (player["minute_off"] or report["minutes"]) - player["minute_on"]
+        end = player["minute_off"] or report["minutes"]
+        on_pitch = end - player["minute_on"] if end else RATED_MINUTES
         player["rating_shown"] = player["rating"] if player["played"] and on_pitch >= RATED_MINUTES else None
     for number, side in sides.items():
         side["players"] = [player for player in players if player["side"] == number]

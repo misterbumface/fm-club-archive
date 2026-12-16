@@ -1,5 +1,7 @@
 # Player bios from the save: plan
 
+Current guide · [Player biographies and dated chapters](profiles.md)
+
 Status: approved and built, 14 October 2026. This comes before step 4 (MCP) of `docs/rewrite-plan.md`
 and replaces its decision "keep the existing texts; remove the screenshot (OCR) pipeline"
 for player bios.

@@ -4051,6 +4051,18 @@ _MP = {
     "goals_conceded": 20, "blocked_shots": 42, "long_shots": 43, "half_chances": 45, "saves_held": 49, "saves_parried": 50,
     "saves_tipped": 51, "shots_outside_box": 166,
 }
+# Validation and competition totals in docs/archive-research.md. Offset 42 is the shooter's.
+_MP_ADVANCED = {
+    "fouls_drawn": 60,
+    "offsides": 61,
+    "possession_won": 137,
+    "possession_lost": 138,
+    "pressures_completed": 147,
+    "open_play_key_passes": 162,
+    "progressive_passes": 164,
+    "sprints": 168,
+    "defensive_shot_blocks": 54,
+}
 _MP_PARTS = (("shots_on_target", "shots"), ("passes_completed", "passes"), ("crosses_completed", "crosses"),
              ("tackles_won", "tackles"), ("headers_won", "headers"))
 _MP_ONLY_WHEN_PLAYED = ("goals", "assists", "shots", "passes", "crosses", "tackles", "headers", "fouls", "interceptions",
@@ -4127,6 +4139,20 @@ class MatchPlayer:
     xg_faced: float | None = None  # a keeper's: the xG of the shots he faced
     xg_on_target_faced: float | None = None  # a keeper's: the xG of the shots on target he faced
     shots_outside_box: int = 0
+    fouls_drawn: int | None = None
+    offsides: int | None = None
+    possession_won: int | None = None
+    possession_lost: int | None = None
+    pressures_completed: int | None = None
+    open_play_key_passes: int | None = None
+    progressive_passes: int | None = None
+    sprints: int | None = None
+    defensive_shot_blocks: int | None = None
+    start_side: int = 0  # second half of the position mask, right/left of a pair
+    match_role: str | None = None
+    start_role: str | None = None
+    start_duty: str | None = None
+    start_role_source: str | None = None
 
     @property
     def saves(self) -> int:
@@ -4234,10 +4260,22 @@ def _match_player(buffer: bytes, at: int) -> MatchPlayer | None:
     played = distance > 0 or any(values[field] for field in _MP_ONLY_WHEN_PLAYED)
     if played and rating < _MP_LOWEST_RATING:
         return None
+    if played:
+        values.update({k: buffer[at + i] for k, i in _MP_ADVANCED.items()})
+    # The 64-bit role after the played position has no duty bits. FM's
+    # recent-games record stores the index of the same bit, including subs.
+    match_role = None
+    if played and __package__:
+        from .fm_tactics import role_name
+
+        mask = struct.unpack_from("<Q", buffer, at + _MP_END_SLOT + 4)[0]
+        if mask.bit_count() == 1:
+            match_role = role_name(mask.bit_length() - 1)
     return MatchPlayer(struct.unpack_from("<I", buffer, at)[0], rating / 100 if played else 0.0, distance, xg, **values,
                        shot_list=_match_shots(buffer, at), shirt=buffer[at + _MP_SHIRT],
                        xa=_mp_float(buffer, at + _MP_XA), xg_faced=_mp_float(buffer, at + _MP_XG_FACED),
                        xg_on_target_faced=_mp_float(buffer, at + _MP_XG_ON_TARGET_FACED),
+                       match_role=match_role, start_side=struct.unpack_from("<H", buffer, at + _MP_START_SLOT + 2)[0],
                        start_slot=struct.unpack_from("<H", buffer, at + _MP_START_SLOT)[0],
                        end_slot=struct.unpack_from("<H", buffer, at + _MP_END_SLOT)[0])
 
@@ -4269,7 +4307,10 @@ def _match_players(buffer: bytes, first: int, squad: int) -> tuple[list[MatchPla
         if player is None:
             return None
         players.append(player)
-        at += _match_record_size(buffer, at)
+        try:
+            at += _match_record_size(buffer, at)
+        except IndexError:  # a clipped entry or false candidate
+            return None
     return players, at - 1
 
 
@@ -4298,6 +4339,17 @@ def _match_side(buffer: bytes, start: int, team: int) -> tuple[MatchSide, int] |
                 walked = _match_players(buffer, first, squad)
                 if walked is None:
                     continue
+                # A team reference before the squad header can look like a short
+                # squad. Prefer a verified full lineup at the same player offset.
+                if squad < 11:
+                    later = buffer.find(marker, at + 1, first)
+                    while later >= 0 and later + 6 <= first:
+                        size = buffer[later + 5]
+                        full = _match_players(buffer, first, size) if 11 <= size <= _MAX_SQUAD else None
+                        if full is not None:
+                            at, squad, walked = later, size, full
+                            break
+                        later = buffer.find(marker, later + 1, first)
                 players, end = walked
                 side = MatchSide(team, squad, tuple(players))
                 block = _match_team_block(buffer, side, at, first)
@@ -4352,7 +4404,11 @@ def match_reports_from_stream(stream: bytes) -> list[MatchReport]:
         reports.append(MatchReport(match.start(), fixture_id, head[at + 4:].decode("utf-8", "replace"), referee,
                                    referee_name, pom, minutes or 90, home_side, away[0]))
     ends = [r.position for r in reports[1:]] + [len(stream)]
-    return [_with_shot_kinds(stream, report, end) for report, end in zip(reports, ends)]
+    enriched = [_with_shot_kinds(stream, report, end) for report, end in zip(reports, ends)]
+    if __package__:  # standalone report readers need no archive tactics dependency
+        from .fm_tactics import opening_roles
+        return [opening_roles(stream, report, end) for report, end in zip(enriched, ends)]
+    return enriched
 
 
 # -- the highlight events of a match report (2 Nov 2026, docs/goal-labels.md) ------------------------------------------------

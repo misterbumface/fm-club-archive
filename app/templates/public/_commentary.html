@@ -1,0 +1,47 @@
+{% set log = page.commentary %}
+{% set labels = {'goal': 'Goal', 'chance': 'Chance', 'yellow_card': 'Yellow card', 'red_card': 'Red card',
+                 'injury': 'Injury', 'substitution': 'Substitution', 'offside': 'Offside', 'full_time': 'Full time',
+                 'shootout': 'Shoot-out', 'penalty_kick': 'Penalty kick'} %}
+<section class="mpart" id="commentary" aria-labelledby="commentary-title">
+  <h2 id="commentary-title">As it happened</h2>
+  {% set maps = log.updates|selectattr('goal_map', 'defined')|sort(attribute='order')|list %}
+  {% if maps %}{% include 'public/_goal_maps.html' %}{% endif %}
+  <div class="commentary-grid">
+    <div class="commentary-feed">
+      <input type="checkbox" id="key-only"><label for="key-only">Key events only</label>
+      <input type="checkbox" id="oldest"><label for="oldest">Oldest first</label>
+      <ol aria-label="Match commentary">
+        {% for e in log.updates %}
+        {% set side = g.home if e.side == 0 else g.away if e.side == 1 else none %}
+        {% set score = e.penalties if e.kind == 'penalty_kick' else e.score if e.kind == 'goal' else none %}
+        <li class="event-{{ e.kind }}{% if e.kind in ('offside','run','spell','chance') %} secondary-event{% endif %}">
+          <span class="event-minute">{{ e.minute }}</span>
+          <div>
+            {% if e.kind in labels %}<div class="event-label">
+              <strong>{{ labels[e.kind] }}</strong>
+              {% if side %}<span>{{ side.name }}</span>{% endif %}
+              {% if score %}<b class="event-score" aria-label="{{ g.home.name }} {{ score[0] }}, {{ g.away.name }} {{ score[1] }}">{{ score[0] }}–{{ score[1] }}</b>{% endif %}
+            </div>{% endif %}
+            <p>{{ e.text }}</p>
+            {% if e.goal_map %}<a class="gm-link" href="#goal-maps" data-watch="{{ e.order }}">▶ Watch the move</a>{% endif %}
+          </div>
+        </li>
+        {% endfor %}
+      </ol>
+      <a href="#commentary">Back to commentary ↑</a>
+    </div>
+    <aside aria-label="Match notes">
+      {% if log.summary or log.aggregate %}
+      <div><h3>At the final whistle</h3>
+        {% if log.aggregate %}<p><b>{{ log.aggregate }}</b></p>{% endif %}
+        {% for e in log.summary %}<p>{{ e.text }}</p>
+            {% if e.goal_map %}<a class="gm-link" href="#goal-maps" data-watch="{{ e.order }}">▶ Watch the move</a>{% endif %}{% endfor %}
+      </div>
+      {% endif %}
+      {% if log.preview %}<div><h3>Before kick-off</h3>
+        {% for e in log.preview %}<p>{{ e.text }}</p>
+            {% if e.goal_map %}<a class="gm-link" href="#goal-maps" data-watch="{{ e.order }}">▶ Watch the move</a>{% endif %}{% endfor %}
+      </div>{% endif %}
+    </aside>
+  </div>
+</section>

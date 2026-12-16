@@ -44,3 +44,49 @@ def test_slow_servers_do_not_hold_the_settings_page(settings_app, monkeypatch):
         job.join(5)
     settings._ASKED.clear()
     settings._ASKING.clear()
+
+
+def test_saved_choices_survive_offline_discovery_and_recovery(settings_app, monkeypatch):
+    from app.services import ai_settings as ai
+
+    client = settings_app.test_client()
+    ai.set_deepseek_model("omlx:archive")
+    ai.set_papers_model("omlx:papers")
+    ai.set_newsroom("", "lmstudio:features", 2, True)
+    db.session.commit()
+
+    calls = []
+    replies = iter([[], [{"name": "other"}], [{"name": "archive"}, {"name": "papers"}]])
+
+    def probe(provider):
+        calls.append(provider)
+        return next(replies)
+
+    monkeypatch.setattr(ai, "server_models", probe)
+    page = client.get("/settings/").get_data(as_text=True)
+    assert not calls
+    for value in ("omlx:archive", "omlx:papers", "lmstudio:features"):
+        assert f'value="{value}" selected' in page
+
+    def models():
+        response = client.get("/settings/local-models/omlx")
+        assert response.headers["Cache-Control"] == "no-store"
+        return [model["value"] for model in response.json["models"]]
+
+    assert models() == []
+    assert models() == ["omlx:other"]
+    assert models() == ["omlx:archive", "omlx:papers"]
+    assert calls == ["omlx"] * 3
+    assert (ai.get_deepseek_model(), ai.get_papers_model(), ai.get_top_model()) == (
+        "omlx:archive", "omlx:papers", "lmstudio:features")
+    assert client.get("/settings/local-models/unknown").status_code == 404
+
+
+def test_ollama_saved_choice_stays_exclusive_to_archive_texts(settings_app):
+    from app.services import ai_settings as ai
+
+    ai.set_deepseek_model("ollama:qwen")
+    db.session.commit()
+    page = settings_app.test_client().get("/settings/").get_data(as_text=True)
+    assert page.count('value="ollama:qwen"') == 1
+    assert 'value="ollama:qwen" selected' in page

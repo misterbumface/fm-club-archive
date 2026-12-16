@@ -625,3 +625,18 @@ def test_the_pictures_page_lists_the_leagues_with_missing_pictures_and_queues_th
         time.sleep(0.02)
     assert made == [MYERS] and world_routes._picture_queue["text"] == "Done (finished): 1 new pictures."
     assert not world_routes._picture_queue["running"] and world_routes._picture_queue["last"] == {LEAGUE}
+
+
+def test_profile_history_and_league_lookup(pages):
+    from app.services.world_queries import league_uids
+
+    with db.engines[world.BIND].connect() as conn:
+        assert league_uids(conn) == set(conn.exec_driver_sql(
+            "select distinct league_uid from player_seasons where kind=1 and league_uid is not null").scalars())
+    path = f"/clubs/{CHELSEA}"
+    cover = pages.get(path).get_data(as_text=True)
+    assert f'data-panel-url="{path}/history"' in cover
+    assert "<h2>Seasons</h2>" not in cover
+    for url in (path + "/history", path + "?full=1"):
+        page = pages.get(url).get_data(as_text=True)
+        assert "<h2>Seasons</h2>" in page and path + "/2062" in page

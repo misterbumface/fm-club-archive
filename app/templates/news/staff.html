@@ -1,0 +1,68 @@
+{% extends "world/base.html" %}
+{% block title %}Newsroom staff{% endblock %}
+{% block body %}
+<div class="crumbs"><a href="{{ url_for('news.newsstand') }}">Newsstand</a> › Staff</div>
+<div class="hero"><div><h1>Newsroom staff</h1>
+  <div class="sub">{{ total }} {{ 'writer' if total == 1 else 'writers' }} across {{ groups|length }} {{ 'publication' if groups|length == 1 else 'publications' }}</div>
+</div></div>
+<p class="note">Select a writer for their career and private notebook. Assignments are simulated using fixtures from the save.</p>
+{% if former %}<details><summary>Retired writers</summary>{% for person in former %}<p><a href="{{ url_for('news.writer',writer_id=person.id) }}">{{ person.name }}</a></p>{% endfor %}</details>{% endif %}
+<div class="staff-tools" hidden>
+  <input type="search" aria-label="Search staff" placeholder="Search by name or publication">
+  <select aria-label="Publication"><option value="">All publications</option>
+    {% for paper, people in groups %}<option value="paper-{{ paper.id }}">{{ paper.name }}</option>{% endfor %}
+  </select>
+  <span class="note" role="status"></span>
+</div>
+{% for paper, people in groups %}
+<section class="staff-paper" id="paper-{{ paper.id }}">
+  <h2><a href="{{ url_for('news.outlet_page', slug=paper.slug) }}">{{ paper.name }}</a></h2>
+  <div class="staff-grid">
+  {% for person in people %}
+    {% set work = latest.get(person.id) %}
+    {% set life = lives[person.id] %}
+    <article class="staff-entry">
+      <div class="note">{{ 'Pundit' if person.pundit else life.role or 'Writer' }} · {% if work %}{{ work.total }} published {{ 'article' if work.total == 1 else 'articles' }}{% else %}No published articles yet{% endif %}</div>
+      <h3><a href="{{ url_for('news.writer', writer_id=person.id) }}">{{ person.name }}</a></h3>
+      <p>{{ person.style or person.persona }}</p>
+      {% if life.trips %}<div class="note staff-trip">Latest assignment · {{ life.trips[-1].day }}<br>{{ life.trips[-1].match }}{% if life.trips[-1].partner %} with {{ life.trips[-1].partner }}{% endif %}</div>{% endif %}
+      {% if work %}
+      <div class="staff-latest">
+        <div class="note">Latest · {{ work.publication_date.strftime('%-d %b %Y') }}</div>
+        <a href="{{ url_for('news.edition', slug=slugs.get(work.outlet_id, 'world-soccer'), issue_id=work.issue_id) }}#article-{{ work.id }}">{{ work.headline }}</a>
+      </div>
+      {% endif %}
+    </article>
+  {% endfor %}
+  </div>
+</section>
+{% else %}<p>No active writers yet.</p>{% endfor %}
+<script>
+(() => {
+  const tools = document.querySelector('.staff-tools');
+  const search = tools.querySelector('input'), select = tools.querySelector('select');
+  const fold = text => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  function filter() {
+    const term = fold(search.value);
+    let shown = 0;
+    for (const paper of document.querySelectorAll('.staff-paper')) {
+      const match = !select.value || select.value === paper.id;
+      const title = fold(paper.querySelector('h2').textContent);
+      let count = 0;
+      for (const entry of paper.querySelectorAll('.staff-entry')) {
+        entry.hidden = !match || !(title.includes(term) || fold(entry.querySelector('h3').textContent).includes(term));
+        if (!entry.hidden) count++;
+      }
+      paper.hidden = count === 0;
+      shown += count;
+    }
+    tools.querySelector('[role=status]').textContent = shown ? shown + ' shown' : 'No matching writers';
+  }
+  tools.hidden = false;
+  search.addEventListener('input', filter);
+  select.addEventListener('change', filter);
+  window.addEventListener('pageshow', filter);
+  filter();
+})();
+</script>
+{% endblock %}

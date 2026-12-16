@@ -40,6 +40,8 @@ SYSTEM_PROMPT = (
     "Give it 3-5 short, player-specific section headings, each on its own line with a blank "
     "line before the prose; avoid stock headings such as Career overview. Keep paragraphs "
     "under 90 words. Plain text: no Markdown, bullets, title, preamble or sources note.\n\n"
+    "For a chapter about a specific season, prefix its heading with that exact season label from seasons "
+    "followed by a space, · and a space. Mention the club by name in that chapter. Leave thematic chapters undated. "
     "The page already shows the full trophy cabinet and the season table, so explain the "
     "honours and numbers that shape the story; never list them all. player.main_position is where he plays: never "
     "give him another position, and tell a goalkeeper's story through saves, clean sheets and goals conceded, not goals "
@@ -91,7 +93,7 @@ def old_bio_of(uid: int) -> str | None:
     return old.raw_source or old.text or None
 
 
-def write_bio(uid: int, *, api_key: str | None = None, voice: str | None = None) -> PersonBio:
+def write_bio(uid: int, *, api_key: str | None = None, voice: str | None = None, background=None) -> PersonBio:
     """Write and save the bio of one person; raises BioError with a reason for the page."""
     with db.engines[world_models.BIND].connect() as connection:
         notebook = player_notebook(connection, uid, old_bio=old_bio_of(uid))
@@ -99,25 +101,26 @@ def write_bio(uid: int, *, api_key: str | None = None, voice: str | None = None)
         raise BioError("This person is not in the world database.")
     if not notebook["seasons"]:
         raise BioError("The save has no season statistics for this person, so there is nothing to write from.")
-    model = get_deepseek_model()
+    model = background.model if background else get_deepseek_model()
     key = resolve_ai_api_key(api_key, model=model)
     if not key:
         raise BioError("No API key is set for the AI model chosen in Settings.")
 
     messages = [{"role": "system", "content": voice_prompt(chosen_voice(voice)) + SYSTEM_PROMPT},
                 {"role": "user", "content": json.dumps(notebook, ensure_ascii=False, default=str)}]
-    draft = _request(model, key, messages)
+    options = {"transport": background} if background else {}
+    draft = _request(model, key, messages, **options)
     faults = bio_faults(draft, notebook)
     if faults:
         messages += [{"role": "assistant", "content": json.dumps({"summary": draft.summary, "profile": draft.profile})},
                      {"role": "user", "content": "Write both texts again, fixing these faults (details not in the notebook must go): "
                                                  + "; ".join(faults)}]
-        draft = _request(model, key, messages)
+        draft = _request(model, key, messages, **options)
         faults = hard_faults(bio_faults(draft, notebook))
         if faults:
             raise BioError("The AI model's second draft still had faults: " + "; ".join(faults[:5]))
 
-    bio = db.session.get(PersonBio, uid) or PersonBio(fm_uid=uid)
+    bio = (None if background else db.session.get(PersonBio, uid)) or PersonBio(fm_uid=uid)
     bio.summary, bio.profile, bio.source, bio.model = draft.summary, draft.profile, GENERATED, model
     bio.game_date = date.fromisoformat(notebook["game_date"]) if notebook["game_date"] else None
     bio.written_at = datetime.now(UTC).replace(tzinfo=None)
@@ -148,11 +151,11 @@ def bio_faults(draft: Draft, notebook: dict) -> list[str]:
     return list(dict.fromkeys(faults))
 
 
-def _request(model: str, key: str, messages: list[dict]) -> Draft:
+def _request(model: str, key: str, messages: list[dict], *, transport=requests) -> Draft:
     url, headers, payload = ai_request_config(model=model, api_key=key, messages=messages, max_tokens=MAX_TOKENS,
                                               temperature=0.5, response_format={"type": "json_object"})
     try:
-        response = requests.post(url, headers=headers, json=payload, timeout=ai_timeout(model, TIMEOUT_SECONDS))
+        response = transport.post(url, headers=headers, json=payload, timeout=ai_timeout(model, TIMEOUT_SECONDS))
     except requests.RequestException as exc:
         raise BioError(f"The AI model could not be reached: {exc}") from exc
     if response.status_code != 200:

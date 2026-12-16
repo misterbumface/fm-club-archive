@@ -109,7 +109,7 @@ def _stakes(w, t: dict, f: dict, rounds: dict[int, str]) -> dict:
     return path
 
 
-def _group_lines(w, t: dict, teams: set[int]) -> list[str] | None:
+def _group_lines(w, t: dict, teams: set[int], through=None) -> list[str] | None:
     """The groups these teams are in, as they stand: "Group A: Spain 6, Italy 4, Albania 1, Croatia 0"."""
     rows = w.rows("select * from fixtures where competition_uid = :c and date between :s and :e order by date, id",
                   c=t["uid"], s=str(t["first"]), e=str(t["last"]))
@@ -121,7 +121,7 @@ def _group_lines(w, t: dict, teams: set[int]) -> list[str] | None:
         name = r.get("name") or ""
         if not name.startswith("Group") or not ({x for f in r["games"] for x in (f["home_uid"], f["away_uid"])} & teams):
             continue
-        table = q.table_from(r["games"])
+        table = q.table_from([g for g in r["games"] if str(g["date"]) <= str(through or w.until)])
         lines.append(f"{name}: " + ", ".join(f"{w.name(row['team_uid'])} {row['points']}" for row in table))
     return lines or None
 
@@ -221,11 +221,11 @@ def _results(w, t: dict, games: list[dict], rounds: dict[int, str]) -> list[str]
     return [f"{rounds.get(f['id'], '')}: {w.name(f['home_uid'])} {_score(f)} {w.name(f['away_uid'])}".strip(": ") for f in games]
 
 
-def _scorers(w, t: dict, limit: int = 8) -> list[str]:
+def _scorers(w, t: dict, limit: int = 8, through=None) -> list[str]:
     rows = w.rows("select p.name, count(*) goals, max(case g.side when 0 then f.home_uid else f.away_uid end) team from goals g "
                   "join fixtures f on f.id = g.fixture_id join people p on p.fm_uid = g.scorer_uid where f.competition_uid = :c "
                   "and f.date between :s and :e and g.kind in (0, 2) group by g.scorer_uid order by goals desc limit :n",
-                  c=t["uid"], s=str(t["first"]), e=str(t["last"]), n=limit)
+                  c=t["uid"], s=str(t["first"]), e=min(str(t["last"]), str(through or w.until)), n=limit)
     return [f"{r['name']} ({w.name(r['team'])}) {r['goals']}" for r in rows]
 
 
@@ -271,11 +271,11 @@ def _coverage(w, t: dict, Lead, _how_goals_went_in) -> list:
                            f"({w.name(f['home_uid'] if g['side'] == 0 else f['away_uid'])})" for g in goals] or None,
                  "how_the_goals_went_in": _how_goals_went_in(w, f),
                  "player_of_the_match": best[0]["name"] if best else None,
-                 "the_tournaments_top_scorers": _scorers(w, t, 5) or None,
+                 "the_tournaments_top_scorers": _scorers(w, t, 5, through=f["date"]) or None,
                  "how_strong_each_side_is": expected.expectations(w, t, (f["home_uid"], f["away_uid"])),
                  **_stakes(w, t, f, rounds),
                  "our_players_in_it": [_player_words(p) for p in in_it] or None,
-                 "groups_now": _group_lines(w, t, {f["home_uid"], f["away_uid"]}) if rounds.get(f["id"], "").startswith("Group") else None}
+                 "groups_now": _group_lines(w, t, {f["home_uid"], f["away_uid"]}, through=f["date"]) if rounds.get(f["id"], "").startswith("Group") else None}
         leads.append(Lead("tournament_report", f"{label}, {rounds.get(f['id'], 'round')}: {w.name(f['home_uid'])} {_score(f)} {w.name(f['away_uid'])}",
                           date.fromisoformat(str(f["date"])[:10]), weight * 10 * size_of(f, REPORT_SIZE), {k: v for k, v in facts.items() if v is not None},
                           [f"match:{f['date']}:{f['home_uid']}:{f['away_uid']}", f"competition:{t['uid']}", f"club:{f['home_uid']}", f"club:{f['away_uid']}"],

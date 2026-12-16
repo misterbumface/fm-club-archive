@@ -1472,3 +1472,37 @@ def test_a_national_squad_comes_from_its_team_record():
     rows = {11: (1001, None), 12: (1002, None), 13: (1003, None)}
 
     assert fm_save.read_national_squads(record, {3: team, 4: youth, 5: club}, rows) == [fm_save.NationalSquad(765, (1001, 1002, 1003), 1002, 1003)]
+
+
+def test_advanced_report_offsets_are_distinct():
+    record = bytearray(_match_player(123, 710, 9000.0, passes=45, passes_completed=39, key_passes=4, blocked_shots=2))
+    offsets = {54: 1, 60: 3, 61: 2, 137: 12, 138: 10, 147: 5, 162: 3, 164: 7, 168: 15}
+    for offset, value in offsets.items():
+        record[1 + offset] = value
+    player = fm_save._match_player(record + bytes(20), 1)
+    assert (player.progressive_passes, player.open_play_key_passes, player.pressures_completed) == (7, 3, 5)
+    assert (player.possession_won, player.possession_lost, player.sprints) == (12, 10, 15)
+    assert (player.defensive_shot_blocks, player.blocked_shots, player.fouls_drawn, player.offsides) == (1, 2, 3, 2)
+
+
+def test_recorded_role_including_substitutes_and_unknown_masks():
+    from app.services.fm_tactics import role_name
+
+    for mask, expected in [(1 << 20, "Complete Forward"), (1 << 11, "Advanced Forward"),
+                           (1 << 52, "Inverted Full Back"), (0, None), (3, None), (1 << 60, None)]:
+        data = bytearray(_match_player(17, 700, 2410, minute_on=68, slots=(0, 16384))) + bytes(200)
+        struct.pack_into("<Q", data, 1 + 113, mask)
+        p = fm_save._match_player(data, 1)
+        assert p.match_role == expected and p.start_duty is None
+        if expected:
+            assert role_name(mask.bit_length() - 1) == expected
+    assert role_name(0) == "Goalkeeper" and role_name(None) is None
+
+
+def test_full_squad_after_an_earlier_team_reference():
+    team = 602
+    players = [_match_player(500 + i, 690, 8100.0, passes=10, passes_completed=9) for i in range(11)]
+    prefix = bytes(90) + b"\x02" + struct.pack("<I", team) + b"\x02" + bytes(149)
+    raw = prefix + _match_part(team, players, (110, 99), corners=2) + bytes(50)
+    side, _ = fm_save._match_side(raw, 0, team)
+    assert [p.person for p in side.players] == list(range(500, 511))

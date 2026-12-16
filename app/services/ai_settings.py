@@ -176,30 +176,25 @@ def ollama_models() -> list[dict[str, Any]]:
 
 
 def model_options() -> list[DeepSeekModelOption]:
-    """The hosted models, then the local ones Ollama has installed, smallest first."""
-    local = [
-        DeepSeekModelOption(
-            value=OLLAMA_PREFIX + m["name"],
-            label=f"Ollama · {m['name']}",
-            strapline=f"Local on this Mac, {m['parameters']}, {m['size_gb']} GB".replace(", ,", ","),
-            description=("Free and private, no key. Slower than the hosted models: a large model can take "
-                         "minutes for one text, and a small one writes less well."),
-            provider="ollama",
-        )
-        for m in sorted(ollama_models(), key=lambda m: m["size_gb"])
-    ]
-    served = [
-        DeepSeekModelOption(
-            value=server["prefix"] + m["name"],
-            label=f"{server['name']} · {m['name']}",
-            strapline=f"Local, on the {server['name']} server at {server_url(provider)}",
-            description="Free and private, no key. As fast as the machine it runs on.",
-            provider=provider,
-        )
-        for provider, server in LOCAL_SERVERS.items()
-        for m in server_models(provider)
-    ]
-    return [*DEEPSEEK_MODEL_OPTIONS, *local, *served]
+    """Render saved choices even before the local servers have started."""
+    options = list(DEEPSEEK_MODEL_OPTIONS)
+    for value in dict.fromkeys((get_deepseek_model(), get_papers_model(), get_top_model())):
+        if value and ai_model_provider(value) in LOCAL_PROVIDERS:
+            options.append(DeepSeekModelOption(value=value, label=deepseek_model_label(value),
+                           strapline="Saved choice", description="", provider=ai_model_provider(value)))
+    return options
+
+
+def discover_models(provider: str) -> list[dict[str, str]]:
+    """One server per request. Discovery never changes the preferred models."""
+    if provider == "ollama":
+        rows = sorted(ollama_models(), key=lambda m: m["size_gb"])
+        return [{"value": OLLAMA_PREFIX + m["name"],
+                 "label": f"Ollama · {m['name']} · Local on this Mac, {m['parameters']}, {m['size_gb']} GB".replace(", ,", ",")}
+                for m in rows]
+    server = LOCAL_SERVERS[provider]
+    return [{"value": server["prefix"] + m["name"], "label": f"{server['name']} · {m['name']}"}
+            for m in server_models(provider)]
 
 
 def _known_model(model: str) -> bool:

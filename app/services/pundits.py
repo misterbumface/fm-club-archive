@@ -170,7 +170,7 @@ PERSONA_PROMPT = (
     "career, his character (the game's hidden traits, in words), his favourite and hated clubs and what football remembers "
     "of him, write: persona (two or three sentences: who he is now, his age, his clubs and country, his loyalties and "
     "grudges), style (one or two sentences: how he writes, from his character: an outspoken man writes boldly, a cool "
-    "professional writes exactly, a hothead takes defeats personally) and quirks (one or two sentences: habits in print). "
+    "professional writes exactly, a hothead takes defeats personally) and quirks (one or two sentences: outlook and interests, no prescribed wording or slogans). "
     "Use only the facts given for his career; invent nothing about results, trophies or people. His habits must be about "
     "how he sees today's game, never about telling his own goals, finals or medals: a columnist who keeps telling his own "
     "story is tiresome. "

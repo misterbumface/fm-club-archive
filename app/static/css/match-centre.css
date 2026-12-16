@@ -1,0 +1,85 @@
+.match-centre { --yellow:#e4b54e; --soft:var(--surface); --host:#228260; --visitor:#ca8d32; padding-top:22px; font-variant-numeric:tabular-nums }
+.match-centre [hidden],.match-centre .sr {display:none!important}
+.mc-hero {background:radial-gradient(ellipse at 50% 140%,#2a604d,transparent 65%),#112e25;color:#fffdf6;text-align:center;border-radius:16px 16px 0 0;padding:20px 4%;position:relative;overflow:hidden;isolation:isolate}
+.mc-hero::before,.mc-hero::after {content:"";position:absolute;inset:0;pointer-events:none;z-index:-1}
+.mc-hero::before {background:repeating-linear-gradient(110deg,transparent 0 75px,#ffffff03 75px 150px),linear-gradient(90deg,transparent 49.9%,#ffffff0d 50%,transparent 50.1%)}
+.mc-hero::after {border:1px solid #ffffff0f;border-radius:50%;width:310px;height:310px;inset:50% auto auto 50%;transform:translate(-50%,-50%);box-shadow:0 0 0 65px #ffffff02,0 0 0 130px #ffffff02}
+.mc-kicker,.mc-score small {font:700 11px/1.5 var(--sans);text-transform:uppercase;letter-spacing:1.75px;color:#edce82}
+.mc-hero a,.mc-hero a:hover {color:inherit}
+.mc-hero a:hover {text-decoration:underline}
+.mc-score {display:grid;grid-template-columns:1fr minmax(155px,21%) 1fr;align-items:center;margin:15px 0}
+.mc-score strong {display:block;font:750 clamp(42px,5vw,68px)/1.08 var(--sans);letter-spacing:-.04em}
+.mc-score small {display:block;margin-top:6px;color:#c2dace}
+.mc-club {display:flex;align-items:center;justify-content:flex-end;gap:18px;text-align:right;font:650 clamp(20px,2.1vw,30px)/1.13 var(--serif);overflow-wrap:anywhere}
+.mc-club:first-child {flex-direction:row-reverse;justify-content:flex-start}
+.mc-club:last-child {justify-content:flex-start;text-align:left}
+.mc-crest {width:30px;height:30px;object-fit:contain;flex-shrink:0}
+.mc-hero .mc-crest {width:76px;height:76px;filter:drop-shadow(0 4px 5px #0003)}
+.mc-meta {color:#ceddd5;font-size:13px;margin-top:14px}
+.mc-nav {display:flex;align-items:center;justify-content:center;gap:clamp(15px,3vw,39px);position:sticky;top:0;z-index:5;overflow:auto;background:var(--surface);border:1px solid var(--line);border-radius:0 0 12px 12px;box-shadow:0 4px 14px #20100005;padding:0 18px}
+.mc-nav a {font-weight:600;white-space:nowrap;color:var(--muted);padding:16px 0 13px;border-bottom:3px solid transparent;font-size:14px}
+.mc-nav a:hover,.mc-nav [aria-current] {color:var(--accent);border-color:var(--accent)}
+.mc-nav small {padding:2px 6px;background:var(--accent-soft);color:var(--accent);border-radius:12px}
+.mc-overview,.match-centre .match-sides {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+.match-centre h2,.match-centre h3 {display:flex;align-items:center;gap:10px;font:650 23px/1.24 var(--serif);margin:24px 0 12px}
+.match-centre h2 a {margin-left:auto;font:650 13px var(--sans);color:var(--accent)}
+.match-centre .card {border:1px solid var(--line);border-radius:13px;padding:18px 22px;background:var(--surface);overflow:auto}
+.match-centre .mc-events {padding:0 20px}
+.mc-event {display:flex;align-items:center;gap:15px;padding:12px 0}
+.mc-event+.mc-event {border-top:1px solid var(--line)}
+.mc-event time {min-width:42px;font-size:14px;font-weight:650;color:var(--muted)}
+.mc-event small {display:block;color:var(--muted);font-size:12px}
+.mc-event strong,.mc-event i {margin-left:auto}
+.mc-event strong,.grade {background:var(--accent-soft);color:var(--accent);padding:3px 10px;border-radius:6px;white-space:nowrap}
+.mc-event:last-child strong,.grade.excellent {background:#176445;color:white}
+.grade.low {background:var(--gold-soft);color:var(--loss)}
+.match-centre .match-stats {display:grid;gap:17px}
+.mc-key,.mc-line {display:flex;align-items:center;justify-content:space-between;font-size:14px;font-weight:650;gap:10px}
+.mc-key span {border-left:4px solid var(--host);padding-left:9px}
+.mc-key span:last-child {text-align:right;border:0;border-right:4px solid var(--visitor);padding:0 9px 0 0}
+.match-centre .ms-row {gap:6px 8px}
+.match-centre .ms-h {text-align:left}
+.match-centre .ms-a {text-align:right}
+.match-centre .ms-label {font-size:14px;color:var(--ink)}
+.match-centre .ms-bar {height:7px;opacity:1;border-radius:5px;background:var(--visitor)}
+.match-centre .ms-bar i {background:var(--host);border-right:2px solid var(--surface)}
+.match-centre .ms-bar.zero {background:var(--line)}
+.mc-line {margin-top:16px;padding:16px 22px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.mc-line b {flex:1;text-align:center;color:var(--accent)}
+.match-centre .team-sheets,#lineups,#report {margin-top:20px}
+.match-centre .card h3 {margin:0 0 12px;font-size:20px}
+.match-centre .team-sheets h3 span {margin-left:auto;color:var(--accent);font-weight:700!important}
+.match-centre .pitch-sheet {max-width:460px;aspect-ratio: .79;background:repeating-linear-gradient(0deg,#ffffff06 0 8.33%,transparent 8.33% 16.66%),linear-gradient(#1b543e,#276d50)}
+.match-centre .pitch-sheet .pitch-name {font-size:12px;text-shadow:0 1px 3px #162c22}
+.match-centre .pitch-meta {font-size:11px}
+.match-centre .table-scroll {padding:0}
+.match-centre .match-players {width:100%;font-size:14px}
+.match-centre .match-players :is(th,td) {padding:11px 12px;white-space:nowrap}
+.match-centre .match-players th {background:var(--accent-soft);color:var(--accent)}
+.mc-num {display:inline-block;width:26px;font-size:12px;color:var(--muted)}
+.match-centre .unused {padding:12px 18px!important;margin:0!important}
+.match-centre #statistics,.match-centre #report {max-width:800px;margin-inline:auto}
+.match-centre #commentary,.match-centre #goal-maps,.match-centre [data-panel] {scroll-margin-top:70px}
+.match-centre #goal-maps {border-radius:12px;overflow:hidden}
+.match-centre #goal-maps button[aria-pressed=true],.match-centre #goal-maps .gm-play {color:#172a30}
+.match-centre .commentary-grid {gap:24px;align-items:start}
+.match-centre .commentary-feed,.match-centre .commentary-grid aside>div {border-radius:12px;background:var(--surface);border:1px solid var(--line);overflow:hidden}
+.match-centre .commentary-feed {padding:10px 0 18px}
+.match-centre .commentary-feed input,.match-centre .commentary-feed>a {margin-left:18px;accent-color:var(--accent)}
+.match-centre .commentary-feed li {padding:18px 20px;grid-template-columns:54px minmax(0,1fr)}
+.match-centre .commentary-feed .event-goal {background:var(--gold-soft);border-top:3px solid var(--yellow)}
+.match-centre .event-score {background:#17583f;color:white;border-radius:5px}
+.match-centre .gm-link {color:var(--accent)}
+.match-centre .commentary-grid aside>div {border-top:3px solid var(--accent)}
+@media(max-width:850px){.mc-nav {justify-content:flex-start}.mc-hero .mc-crest {width:54px;height:54px}.mc-club,.mc-club:first-child,.mc-club:last-child {flex-direction:column;text-align:center;gap:7px}.mc-overview,.match-centre .match-sides {grid-template-columns:minmax(0,1fr)}.mc-score {grid-template-columns:1fr 27% 1fr}.mc-club {font-size:18px}.match-centre .card {padding:14px}.match-centre .table-scroll {padding:0}}
+@media(max-width:520px){.mc-score strong {font-size:30px}.mc-event {gap:8px}.mc-nav {gap:18px}.match-centre .commentary-feed li {padding:14px 10px;grid-template-columns:42px minmax(0,1fr)}.match-centre .pitch-sheet {aspect-ratio:.63}.match-centre .pitch-player {max-width:23%}}
+.mc-event .who {position:relative;padding-left:40px}
+.mc-event .who .face {position:absolute;left:0;top:50%;transform:translateY(-13%)}
+.mc-event div:has(.who) small {padding-left:40px}
+.match-centre .mc-event small {margin-top:1px}
+.match-centre #report .story {max-width:none;padding:clamp(18px,3vw,38px);font-size:16px;line-height:1.68}
+.match-centre #report .story h3 {font-size:26px}
+.match-centre .match-players td:first-child {vertical-align:middle}
+.match-centre .match-players .who {vertical-align:middle}
+@media(max-width:1000px){body:has(.match-centre) .top .wrap {flex-wrap:wrap;height:auto;gap:12px;padding-block:12px}body:has(.match-centre) .nav {order:4;overflow:auto;width:100%}body:has(.match-centre) .date {display:none}}
+@media(max-width:560px){body:has(.match-centre) .search {display:none}.mc-event .who .face {display:none}.mc-event .who,.mc-event div:has(.who) small {padding:0}.mc-line {padding:14px 10px;font-size:12px}.mc-line .mc-crest {display:none}.match-centre .mc-hero {padding-inline:6px}.match-centre .mc-meta {font-size:12px}}

@@ -46,6 +46,9 @@ def create_app(config_name: str | None = None) -> Flask:
     from app import models  # noqa: F401  (ensure models are registered)
 
     _register_blueprints(app)
+    from app.services import story_highlights
+
+    story_highlights.install(app)
     _register_cli(app)
     _register_error_handlers(app)
     if not app.testing:

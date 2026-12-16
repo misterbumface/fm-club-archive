@@ -1,0 +1,13 @@
+{% import "world/_macros.html" as m %}
+<h2>Seasons</h2>
+<div class="card"><table><tr><th>Season</th><th>League</th><th class="n">Position</th><th class="n">Points</th><th>Trophies</th><th>Top scorer</th></tr>
+  {% for s in seasons %}<tr{% if s.won %} class="hl"{% endif %}><td><a href="{{ url_for('world.club_season', uid=team.fm_uid, season=s.season) }}">{{ s.season|season }}</a></td>
+    <td>{{ competitions.get(s.league_uid, {}).get('short_name', '') }}</td><td class="n">{{ s.position or '—' }}{% if s.position %} <span class="muted">/ {{ s.teams_in_league }}</span>{% endif %}</td><td class="n">{{ s.points or '' }}</td>
+    <td>{% for c in s.won %}<span class="pill gold">{{ competitions.get(c, {}).get('short_name', '') }}</span> {% endfor %}</td>
+    <td>{% if s.top and s.top.goals %}{{ m.person(s.top.person_uid, s.top.name) }} <span class="muted">{{ s.top.goals }}</span>{% endif %}</td></tr>{% endfor %}</table></div>
+<div class="grid">
+<section><h2>Top scorers <small>league goals since 2022</small></h2><div class="card"><table><tr><th>Player</th><th class="n">Seasons</th><th class="n">Apps</th><th class="n">Goals</th></tr>
+  {% for r in top_scorers %}<tr><td>{{ m.person(r.person_uid, r.name) }}</td><td class="n">{{ r.seasons }}</td><td class="n">{{ r.apps }}</td><td class="n">{{ r.goals }}</td></tr>{% endfor %}</table></div></section>
+<section><h2>Most appearances</h2><div class="card"><table><tr><th>Player</th><th class="n">Seasons</th><th class="n">Apps</th><th class="n">Goals</th></tr>
+  {% for r in most_apps %}<tr><td>{{ m.person(r.person_uid, r.name) }}</td><td class="n">{{ r.seasons }}</td><td class="n">{{ r.apps }}</td><td class="n">{{ r.goals }}</td></tr>{% endfor %}</table></div></section>
+</div>

@@ -64,7 +64,7 @@
       <label class="outlet-active"><input type="checkbox" name="active" {{ 'checked' if writer.active }}> Writes now</label>
       <label class="wide">Persona: who they are <textarea name="persona" rows="2" required>{{ writer.persona }}</textarea></label>
       <label class="wide">Style: how they write <textarea name="style" rows="2" required>{{ writer.style }}</textarea></label>
-      <label class="wide">Quirks: habits, pet subjects, favourite words <textarea name="quirks" rows="2">{{ writer.quirks or '' }}</textarea></label>
+      <label class="wide">Interests and outlook <textarea name="quirks" rows="2">{{ writer.quirks or '' }}</textarea></label>
       <div><button class="btn primary" type="submit">Save {{ writer.name }}</button> <a href="{{ url_for('news.writer', writer_id=writer.id) }}">Their page</a></div>
     </form>
   </details>
@@ -75,7 +75,7 @@
       <label>Name <input name="name" required></label>
       <label class="wide">Persona: who they are <textarea name="persona" rows="2" required></textarea></label>
       <label class="wide">Style: how they write <textarea name="style" rows="2" required></textarea></label>
-      <label class="wide">Quirks <textarea name="quirks" rows="2"></textarea></label>
+      <label class="wide">Interests and outlook <textarea name="quirks" rows="2"></textarea></label>
       <div><button class="btn primary" type="submit">Add the writer</button></div>
     </form>
   </details>

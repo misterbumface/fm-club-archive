@@ -1,0 +1,45 @@
+<div class="mc-generate" data-url="{{ url_for('world.generate_replay', fixture_id=f.id) }}">
+  <button type="button">Generate 3D replay</button>
+  <span role="status">All goals and their build-ups</span>
+</div>
+<style>
+.mc-generate{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px 16px;margin:18px auto;color:var(--muted);font-size:14px}
+.mc-generate button,.mc-generate a{background:#145337;color:white;font:inherit;font-weight:650;padding:10px 16px;border:0;border-radius:7px;cursor:pointer}
+.mc-generate button:disabled{opacity:.68;cursor:progress}
+</style>
+<script>
+(() => {
+  const box = document.querySelector('.mc-generate');
+  const button = box.querySelector('button'), status = box.querySelector('span');
+  function show(state, url) {
+    button.disabled = state === 'working';
+    if (state === 'ready') {
+      const link = document.createElement('a');
+      link.textContent = '▶ Watch 3D replay';
+      link.href = url;
+      button.replaceWith(link);
+      status.textContent = 'Replay saved';
+    } else if (state === 'working') {
+      button.textContent = 'Generating 3D replay…';
+      status.textContent = 'You can leave this page. Live imports take priority.';
+      setTimeout(() => check(false), 4000);
+    } else if (state !== 'available') {
+      button.textContent = 'Retry 3D replay';
+      status.textContent = state === 'offline' ? 'Open the matching FM save and leave the game idle.' :
+        'Couldn’t verify a complete replay. Your match is unchanged.';
+    }
+  }
+  async function check(start) {
+    button.disabled = true;
+    try {
+      const response = await fetch(box.dataset.url, start ?
+        {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'} : {cache:'no-store'});
+      if (!response.ok) throw Error();
+      const data = await response.json();
+      show(data.state, data.url);
+    } catch { show('failed'); }
+  }
+  button.onclick = () => check(true);
+  show({{ replay_request.state|tojson }});
+})();
+</script>

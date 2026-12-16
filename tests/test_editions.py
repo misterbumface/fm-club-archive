@@ -483,3 +483,27 @@ def test_two_tournaments_at_once_get_a_paper_each(app):
     assert [lead.key for lead, _ in plans["tournament-special"].items] == [lead.key for lead in euro_games]
     assert [lead.key for lead, _ in plans["tournament-special-2"].items] == [lead.key for lead in copa_games]
     assert outlets.tournament_papers(["World Cup 2066"])[0].name == "World Cup 2066" and not db.session.get(Outlet, copa.id).active
+
+
+def test_directory_follows_staff_and_only_counts_published_work(app):
+    paper, other = outlets.ensure_outlets()[:2]
+    person = paper.staff[0]
+    person.outlet = other
+    for status, headline in (("published", "Original byline"), ("draft", "Secret headline")):
+        issue = WorldSoccerIssue(publication_date=AS_OF, knowledge_cutoff=AS_OF, status=status, outlet_id=paper.id)
+        db.session.add(issue)
+        db.session.flush()
+        article = WorldSoccerArticle(issue_id=issue.id, headline=headline, body="Text", writer_id=person.id)
+        db.session.add(article)
+        db.session.flush()
+        if status == "published":
+            target = f"/news/{paper.slug}/{issue.id}#article-{article.id}"
+    db.session.commit()
+    client = app.test_client()
+    page = client.get("/writers").get_data(as_text=True)
+    assert target in page and "Original byline" in page and "Secret headline" not in page
+    assert "1 published article" in page
+    assert f"/writers/{person.id}" in page.split(f'id="paper-{other.id}"')[1].split("</section>")[0]
+    person.active = False
+    db.session.commit()
+    assert target not in client.get("/writers").get_data(as_text=True)

@@ -61,6 +61,8 @@ _EDITION = re.compile(r"^/competitions/\d+/[^/]+/\d{4}$")
 
 def kind_of(path: str) -> str:
     """The kind of page a path is: the crawl's rules go by it."""
+    if re.fullmatch(r"/story/\d+/highlights/[a-f0-9]{64}/poster\.jpg", path):
+        return "asset"
     if path.startswith(("/static/", "/logos/", "/faces/", "/trophies/", "/stadiums/")):
         return "asset"
     if _EDITION.match(path):
@@ -137,7 +139,7 @@ def _page_digest(path: str) -> str | None:
     from app.public import football
 
     kind = kind_of(path)
-    if kind not in ("story", "match"):
+    if "/highlights/" in path or kind not in ("story", "match"):
         return None
 
     def rows(sql: str, **params) -> list[dict]:
@@ -157,14 +159,20 @@ def _page_digest(path: str) -> str | None:
             links = rows("select entity_type, entity_id, world_ref, label from world_soccer_entity_links where article_id = :a order by id", a=uid)
             match = next((link["world_ref"] for link in links if (link["world_ref"] or "").startswith("match:")), None)
             with current_app.test_request_context(path):  # the picture is chosen by the page: a new photograph of the player can change it
-                shown = public.picture(db.session.get(WorldSoccerArticle, uid))
-            data = [found, links, stories_of(match) if match else [], shown]
+                from app.services.story_highlights import story_highlights
+
+                article = db.session.get(WorldSoccerArticle, uid)
+                shown = public.picture(article)
+                reels = story_highlights(article)
+            data = [found, links, stories_of(match) if match else [], shown, reels]
         else:
             with current_app.test_request_context(path), football.connect() as c:  # the page's data holds crest addresses: url_for needs a request
+                from app.services.story_highlights import match_reel
                 page = football.match(c, uid)
+                reel = match_reel(uid) if page else None
             if page is None:
                 return None
-            data = [page, stories_of(page["ref"])]
+            data = [page, stories_of(page["ref"]), reel]
         return hashlib.sha256(json.dumps(data, default=str).encode()).hexdigest()
     except Exception:  # noqa: BLE001 - a page it cannot judge is rendered
         return None

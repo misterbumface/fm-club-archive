@@ -150,6 +150,8 @@ class Plan:
     contracts: list[dict] = field(default_factory=list)  # contracts rows to add
     contract_refreshes: list[dict] = field(default_factory=list)  # {key, as_of, dates, old values}
     moods: list[dict] = field(default_factory=list)  # {"action": add|change, row, old}
+    league_readings: dict = field(default_factory=dict, repr=False)
+    league_added: int = 0
     new_day: bool = False  # the game's day has no saves row yet: the sync adds one, and the archive's today moves to it
     player_updates: list[dict] = field(default_factory=list)  # {"person_uid", the new PLAYER_FIELDS, "old": [...]}
     teams_waiting: int = 0  # a player's team the archive does not know
@@ -163,7 +165,7 @@ class Plan:
                 + len(self.clubs) + len(self.teams) + len(self.fills) + len(self.feelings) + len(self.concerns)
                 + len(self.finances) + len(self.incomes) + len(self.goals) + len(self.match_players)
                 + len(self.person_statuses) + len(self.club_statuses) + len(self.contracts) + len(self.contract_refreshes)
-                + len(self.moods) + int(self.new_day) + len(self.player_updates) + len(self.snapshots))
+                + self.league_added + len(self.moods) + int(self.new_day) + len(self.player_updates) + len(self.snapshots))
 
     def counts(self) -> dict:
         return {"transfers": len(self.transfers), "transfers waiting": self.transfers_waiting, "scores": len(self.scores),
@@ -178,7 +180,7 @@ class Plan:
                 "contracts added": len(self.contracts), "contracts kept current": len(self.contract_refreshes),
                 "moods added": sum(m["action"] == "add" for m in self.moods), "moods changed": sum(m["action"] == "change" for m in self.moods),
                 "players updated": len(self.player_updates), "teams waiting": self.teams_waiting, "snapshots": len(self.snapshots),
-                "new day": int(self.new_day)}
+                "player_league_totals": self.league_added, "new day": int(self.new_day)}
 
 
 def live_path(matchlab_dir: str | None) -> Path | None:
@@ -239,6 +241,16 @@ def plan(connection: Connection, live_file: Path | None, save_file: str | None) 
         _plan_contracts(connection, live, newest["branch"], result)
         _plan_moods(connection, live, newest["branch"], result)
         _plan_player_values(connection, live, newest["branch"], result)
+        if live.execute(
+                "select 1 from sqlite_master where type='table' and name='league_readings'").fetchone():
+            result.league_readings = dict(live.execute(
+                "select person_uid, figures from league_readings where branch=? and game_date=?",
+                (newest["branch"], result.live_date)))
+            if result.league_readings and not (result.scores or result.match_players):
+                from .player_season_totals import import_current
+                result.league_added = import_current(connection, result.live_date, readings=result.league_readings, preview=True)
+                if not result.league_added:
+                    result.league_readings.clear()
     return result
 
 
@@ -550,7 +562,7 @@ GOAL_ROW = ("fixture_id", "seq", "scorer_uid", "side", "minute", "added_time", "
 
 
 def _plan_match_details(connection: Connection, live: sqlite3.Connection, branch: int, result: Plan) -> None:
-    from app.models.world import MATCH_PLAYER_FIGURES
+    from app.models.world import ADVANCED_PLAYER_FIGURES, MATCH_PLAYER_FIGURES
 
     filled = {s["id"]: s for s in result.scores}
     span = (branch, result.since, result.live_date)
@@ -588,6 +600,7 @@ def _plan_match_details(connection: Connection, live: sqlite3.Connection, branch
                 keeper = "GK" in (start, end) or bool(sum(s.get(k) or 0 for k in ("saves_held", "saves_parried", "saves_tipped", "goals_conceded")))
                 keeper_xg = keeper or bool(s.get("xg_faced") or s.get("xg_on_target_faced"))
                 result.match_players.append({
+                    **{k: s.get(k) for k in ADVANCED_PLAYER_FIGURES},
                     **{k: s.get(k) or 0 for k in MATCH_PLAYER_FIGURES}, "fixture_id": f.id, "side": r["side"], "seq": r["seq"],
                     "person_uid": r["person_uid"], "played": int(bool(s.get("played"))),
                     "rating": s.get("rating") or None, "distance": s.get("distance") or None, "xg": round(s.get("xg") or 0, 3),
@@ -781,6 +794,23 @@ def _plan_player_values(connection: Connection, live: sqlite3.Connection, branch
         result.snapshots.append({"person_uid": uid, **snap, "old": replaced})
 
 
+def refresh_seasons(connection, day, log):
+    from app.services.season_from_reports import fill_current_seasons
+
+    return fill_current_seasons(connection, date.fromisoformat(str(day)), undo_log=log)
+
+
+def undo_season(connection, values):
+    from app.models.world import WorldPlayerSeason
+    table = WorldPlayerSeason.__table__
+    connection.execute(text("""delete from player_seasons where person_uid=:p and team_uid=:t
+        and season_start=:s and kind=:k and seq=:n"""), dict(zip(("p","t","s","k","n"), values[:5])))
+    if values[5]:
+        names = [col.name for col in table.columns]
+        connection.execute(text(f"insert into player_seasons ({','.join(names)}) values "
+                                f"({','.join(':'+name for name in names)})"), values[5])
+
+
 def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan:
     """Add what plan() finds, in one transaction, and write down each added row and each filled fixture."""
     with engine.begin() as connection:
@@ -900,6 +930,12 @@ def apply(engine: Engine, live_file: Path | None, save_file: str | None) -> Plan
             connection.execute(text(f"update injuries set {sets}, current = 0, as_of = :as_of where person_uid = :person_uid and seq = :seq"),
                                r | {"as_of": result.live_date})
             log.append(("injuries recovered", [r["person_uid"], r["seq"], *[str(v) if hasattr(v, "isoformat") else v for v in old]]))
+        if result.match_players:
+            refresh_seasons(connection, result.live_date, log)
+        if result.league_readings:
+            from .player_season_totals import import_current
+            result.league_added = import_current(connection, result.live_date, readings=result.league_readings, undo=log)
+            result.league_readings.clear()
         if result.new_day:
             day_save = connection.execute(text("insert into saves (file_name, game_date, imported_at, counts) values (:f, :d, :at, null)"), {
                 "f": SYNC_SAVE + result.live_date, "d": result.live_date, "at": datetime.now().isoformat(sep=" ")}).lastrowid
@@ -933,6 +969,8 @@ def last_sync(connection: Connection) -> dict | None:
 
 
 UNDO = {
+    "player_league_totals": ("delete from player_league_totals where person_uid=:k0 and team_uid=:k1 "
+                             "and competition_uid=:k2 and season_start=:k3 and as_of=:k4"),
     "transfers": "delete from transfers where person_uid = :k0 and date = :k1 and kind = :k2 and from_uid = :k3 and to_uid = :k4",
     "fixtures": "update fixtures set " + ", ".join(f"{c} = null" for c in SCORE) + " where id = :k0",
     "match_teams": "delete from match_teams where fixture_id = :k0 and side = :k1",
@@ -985,6 +1023,9 @@ def undo_last(engine: Engine) -> dict | None:
         for table, key in connection.execute(text("select table_name, row_key from live_sync_rows where sync_id = :s order by rowid desc"),
                                              {"s": last["id"]}).all():
             values = json.loads(key)
+            if table == "season refresh":
+                undo_season(connection, values)
+                continue
             if table == "player_snapshots":  # a new snapshot goes; one it replaced (a second sync of the same day) comes back
                 connection.execute(text("delete from player_snapshots where person_uid = :p and save_id = :s"), {"p": values[0], "s": values[1]})
                 if len(values) > 2:

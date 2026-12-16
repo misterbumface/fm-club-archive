@@ -3,7 +3,7 @@ reporter rings the statistician, instead of guessing ("two points from safety" w
 
 Ready-made questions answer the common facts with the archive's own rules (a league table counts only its main stage; a
 club's story; a head-to-head; a player's season); free SQL, read-only, answers the rest. Every answer is bounded by the
-edition's date, goes into the notebook, and so counts for the fact check: a number looked up passes, an invented one does not.
+reporting cutoff, goes into the notebook, and so counts for the fact check: a number looked up passes, an invented one does not.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import json
 import re
 from datetime import date, timedelta
 
-from app.services import world_queries as q
+from app.services import dated_stats, world_queries as q
 
 MAX_QUESTIONS = 6  # per article: the cost is one more round trip each
 ANSWER_CHARS = 3500  # an answer is cut to this, so a wide question does not flood the conversation
@@ -38,16 +38,16 @@ SQL_GUIDE = (
     "final places, place 1 is the winner.\n"
     "Traps: a league table from fixtures must use only the league's main stage (the stage with the most games), never "
     "play-offs; prefer the league_table question for tables. player_seasons mixes kinds: filter kind. Nothing after the "
-    "edition's date has happened yet."
+    "reporting cutoff has happened yet."
 )
 
 TOOLS = [
     {"type": "function", "function": {
         "name": "league_table",
-        "description": "A league's table on the edition's date (or an earlier date): place, club, played, won, drawn, lost, goal difference, points.",
+        "description": "A league's table on the reporting cutoff (or an earlier date): place, club, played, won, drawn, lost, goal difference, points.",
         "parameters": {"type": "object", "properties": {
             "competition": {"type": "string", "description": "The league's name, as in the notebook."},
-            "on_date": {"type": "string", "description": "Optional ISO date, not after the edition's date."}},
+            "on_date": {"type": "string", "description": "Optional ISO date, not after the reporting cutoff."}},
             "required": ["competition"]}}},
     {"type": "function", "function": {
         "name": "club_story",
@@ -56,12 +56,12 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"club": {"type": "string"}}, "required": ["club"]}}},
     {"type": "function", "function": {
         "name": "head_to_head",
-        "description": "Two clubs' meetings before the edition's date, newest first, with the record counted.",
+        "description": "Two clubs' meetings before the reporting cutoff, newest first, with the record counted.",
         "parameters": {"type": "object", "properties": {"club": {"type": "string"}, "other_club": {"type": "string"}},
                        "required": ["club", "other_club"]}}},
     {"type": "function", "function": {
         "name": "recent_results",
-        "description": "A club's last results before the edition's date, in all competitions, newest first.",
+        "description": "A club's last results before the reporting cutoff, in all competitions, newest first.",
         "parameters": {"type": "object", "properties": {"club": {"type": "string"},
                                                        "count": {"type": "integer", "description": "1-12, default 6"}},
                        "required": ["club"]}}},
@@ -97,7 +97,7 @@ PROMPT_NOTE = (
 
 
 class Archive:
-    """The questions for one article, answered from the world archive as it stood on the edition's date."""
+    """The questions for one article, answered from the world archive as it stood on the reporting cutoff."""
 
     def __init__(self, connection, until: date) -> None:
         from app.services.story_leads import _World, followed_clubs
@@ -212,8 +212,8 @@ class Archive:
             return {"error": f"no player called {name}"}
         p = q._rows(self.c, "select name, birth_date, team_uid, reputation_world from people where fm_uid = :u", u=uid)[0]
         season = self.w.played_season(p["team_uid"])  # in the summer, the season just ended (23 Nov 2026)
-        rows = q._rows(self.c, "select team_uid, kind, league_uid, starts, substitute_appearances, goals, assists, rating_total, "
-                               "rated_appearances from player_seasons where person_uid = :u and season_start = :s and kind in (1, 2, 3)", u=uid, s=season)
+        history = dated_stats.player_rows(self.c,uid,self.until)
+        rows = [r for r in history or [] if r["season_start"]==season]
         xg = {(r["team"], r["competition_uid"]): r for r in q._rows(  # by club and competition: a loan player has two clubs in one league
             self.c, "select case mp.side when 0 then f.home_uid else f.away_uid end team, f.competition_uid, round(sum(mp.xg), 2) xg, "
                     "sum(mp.shots) shots from match_players mp join fixtures f on f.id = mp.fixture_id "
@@ -229,12 +229,11 @@ class Archive:
             if found:
                 line["expected_goals"], line["shots"] = found["xg"], found["shots"]
             this.append({k: v for k, v in line.items() if v is not None})
-        career = q._rows(self.c, "select team_uid, min(season_start) first, max(season_start) last, sum(starts + substitute_appearances) games, "
-                                 "sum(goals) goals from player_seasons where person_uid = :u and kind = 1 group by team_uid order by first", u=uid)
+        career = dated_stats.spells([r for r in history or [] if r["kind"]==1])
         return {"player": p["name"], "age": q.age_on(p["birth_date"], self.until) if p["birth_date"] else None,
                 "club": self.w.name(p["team_uid"]), "position": position_words(q.main_positions(self.c, [uid]).get(uid)),
-                **self._caps(uid),
-                "season": self.w.season_name(season), "his_season": this or f"no games in {q.season_label(season)}", "in_his_team": self._standing(uid, p["team_uid"]),
+                **(self._caps(uid) if (q.game_date(self.c) or self.until)<=self.until else {}),
+                "season": self.w.season_name(season), "his_season": this or "season totals unavailable at this date", "in_his_team": self._standing(uid, p["team_uid"]),
                 "league_career": [f"{self.w.name(r['team_uid'])}, {q.season_label(r['first'])}"
                                   f"{' to ' + q.season_label(r['last']) if r['last'] != r['first'] else ''}: {r['games']} games, {r['goals']} goals"
                                   for r in career]}
@@ -303,6 +302,18 @@ def _as_of_views(connection, until: date) -> None:
     columns = [r[1] for r in connection.execute("pragma main.table_info(fixtures)")]
     picked = ", ".join(f"case when date <= '{day}' then {c} end {c}" if c in _FIXTURE_RESULTS else c for c in columns)
     connection.execute(f"create temp view fixtures as select {picked} from main.fixtures")
+    if "player_seasons" in tables:
+        season = until.year - (until.month < 7)
+        connection.execute(f"create temp view player_seasons as select * from main.player_seasons "
+                           f"where season_start<{season} or (season_start={season} and as_of='{day}')")
+    if "transfers" in tables:
+        connection.execute(f"create temp view transfers as select * from main.transfers where date <= '{day}'")
+    if "competition_editions" in tables:
+        connection.execute(f"create temp view competition_editions as select * from main.competition_editions "
+                           f"where decided_on <= '{day}'")
+        if "edition_places" in tables:
+            connection.execute("create temp view edition_places as select p.* from main.edition_places p "
+                               "join competition_editions e using (competition_uid, year)")
     for table in _BY_FIXTURE:
         if table in tables:
             connection.execute(f"create temp view {table} as select * from main.{table} "
@@ -313,7 +324,7 @@ def _as_of_views(connection, until: date) -> None:
 
 
 def _drop_as_of_views(connection) -> None:
-    for table in ("fixtures", *_BY_FIXTURE, *_BY_DAY):
+    for table in ("fixtures", "player_seasons", "transfers", "edition_places", "competition_editions", *_BY_FIXTURE, *_BY_DAY):
         connection.execute(f"drop view if exists temp.{table}")
 
 

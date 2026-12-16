@@ -13,8 +13,6 @@ from app.services import auto_pilot, social_fans, social_feed, writing_voices
 from app.services import picture_makers, public_site, save_jobs, site_publish
 from app.services.ai_settings import (
     CHECKER_MODEL_SETTING_KEY,
-    OLLAMA_URL,
-    lmstudio_url,
     ai_provider_label,
     deepseek_model_label,
     get_deepseek_model,
@@ -39,6 +37,8 @@ def index():
         try:
             set_deepseek_model(requested_model)
             db.session.commit()
+            from app.services import idle_bios
+            idle_bios.settings_changed()
         except ValueError as exc:
             db.session.rollback()
             flash(str(exc), "error")
@@ -55,16 +55,11 @@ def index():
 
     archive = read_archive_settings(ARCHIVE_DIR)
     saves = sorted((path.name for path in archive.games_dir.glob("*.fm")), key=str.casefold) if archive.games_dir.is_dir() else []
-    from app.services.article_pictures import drawing_online
-
-    found = _ask_servers({"dt_selected": (picture_makers.draw_things_selected, None), "dt_answers": (drawing_online, False),
-                          "models": (model_options, None), "invoke": (picture_makers.invoke_models, {"create": [], "edit": []})})
-    dt_selected = found["dt_selected"]
-    dt_online = bool(dt_selected) or found["dt_answers"]  # gRPC does not name the selected model: ask whether it answers
+    pictures = picture_status()
     return render_template(
         "settings/index.html",
         selected_model=get_deepseek_model(),
-        model_options=found["models"] if found["models"] is not None else list(ai_settings.DEEPSEEK_MODEL_OPTIONS), ollama_url=OLLAMA_URL, lmstudio_url=lmstudio_url(), local_servers=_local_servers(), selected_label=deepseek_model_label(get_deepseek_model()),
+        model_options=model_options(), local_servers=_local_servers(),
         api_key_configured=bool(current_app.config.get("DEEPSEEK_API_KEY") or stored_key("DEEPSEEK_API_KEY")),
         openai_api_key_configured=bool(current_app.config.get("OPENAI_API_KEY") or stored_key("OPENAI_API_KEY")),
         wavespeed_key_configured=bool(stored_key("WAVESPEED_API_KEY")), picture_maker=picture_makers.maker(),
@@ -74,9 +69,9 @@ def index():
         dt_portrait=picture_makers.draw_things_portrait_model(), dt_edit=picture_makers.draw_things_edit_model(),
         dt_second_address=picture_makers.draw_things_second_address(), dt_on_second=picture_makers.draw_things_on_second(),
         dt_grpc=picture_makers.draw_things_grpc(),
-        dt_selected=dt_selected, dt_online=dt_online, dt_known=picture_makers.draw_things_known(dt_selected),
+        **pictures,
         invoke_url=picture_makers.invoke_url(), invoke_create_model=picture_makers.invoke_create_model(),
-        invoke_edit_model=picture_makers.invoke_edit_model(), invoke_models=found["invoke"],
+        invoke_edit_model=picture_makers.invoke_edit_model(),
         openai_image_model=picture_makers.openai_model(), openai_image_models=picture_makers.OPENAI_MODELS,
         openai_image_quality=picture_makers.openai_quality(), openai_qualities=picture_makers.OPENAI_QUALITIES,
         archive=archive, archive_dir=ARCHIVE_DIR, saves=saves, restart=request.args.get("restart") == "1",
@@ -95,16 +90,58 @@ def index():
     )
 
 
+@settings_bp.route("/idle-bios", methods=["GET", "POST"])
+def idle_biographies():
+    from app.services import idle_bios
+    if request.method == "POST":
+        if request.headers.get("Sec-Fetch-Site") == "cross-site" or request.headers.get("X-Archive") != "settings":
+            abort(403)
+        data = request.get_json()
+        if not isinstance(data, dict):
+            abort(400)
+        try:
+            if set(data) == {"mode"} and data["mode"] in ("off", "idle", "manual"):
+                idle_bios.configure(data["mode"] != "off", manual=data["mode"] == "manual")
+            elif set(data) == {"enabled"} and type(data["enabled"]) is bool:
+                idle_bios.configure(data["enabled"])
+            elif set(data) == {"idle_minutes", "pause_seconds"}:
+                idle_bios.set_timing(data["idle_minutes"], data["pause_seconds"])
+            else:
+                abort(400)
+        except idle_bios.Pause as exc:
+            return {"error": str(exc)}, 400
+        except (OSError, ValueError):
+            return {"error": "Check the local model server address."}, 400
+    return idle_bios.status(), 200, {"Cache-Control": "no-store"}
+
+
+@settings_bp.route("/background-3d", methods=["GET", "POST"])
+def background_3d():
+    from app.services import replay_batch, story_highlights
+    info = story_highlights.status()
+    if not info:
+        abort(404)
+    if request.method == "POST":
+        if request.headers.get("Sec-Fetch-Site") == "cross-site" or request.headers.get("X-Archive") != "settings":
+            abort(403)
+        enabled = request.get_json().get("enabled")
+        if type(enabled) is not bool:
+            abort(400)
+        replay_batch.configure(enabled)
+    return {**info, **replay_batch.status()}, 200, {"Cache-Control": "no-store"}
+
+
 def _live_panel(archive) -> dict:
     """Sync from game: what the watcher has that the archive lacks (app/services/live_sync.py)."""
     from app.models import world as world_models
-    from app.services import live_sync
+    from app.services import live_sync, story_highlights
 
     try:
         engine = db.engines[world_models.BIND]
         found = live_sync.cached_plan(engine, live_sync.live_path(archive.matchlab_dir), archive.save_file)
         with engine.connect() as connection:
-            return {"live": found, "live_last": live_sync.last_sync(connection)}
+            return {"live": found, "live_last": live_sync.last_sync(connection),
+                    "highlight_status": story_highlights.status()}
     except Exception as exc:  # the panel must never take the settings page down
         return {"live": live_sync.Plan(problem=f"The live data could not be read: {exc}"), "live_last": None}
 
@@ -158,18 +195,33 @@ _ASKED: dict = {}  # name: (when, answer)
 _ASKING: dict = {}  # name: the thread asking
 _ASK_LOCK = threading.Lock()
 ASK_IN_THREADS = False  # under tests; the app always asks in threads
-ASK_FOR, KEEP_ANSWER = 2.0, 60.0  # seconds the page waits for the servers; seconds an answer is kept
+
+
+@settings_bp.get("/picture-status")
+def picture_status():
+    from app.services.article_pictures import drawing_online
+
+    found = _ask_servers({"dt_selected": (picture_makers.draw_things_selected, None), "dt_answers": (drawing_online, False),
+                          "invoke": (picture_makers.invoke_models, {"create": [], "edit": []})})
+    dt_selected = found["dt_selected"]
+    dt_online = bool(dt_selected) or found["dt_answers"]  # gRPC does not name the selected model: ask whether it answers
+    return dict(dt_selected=dt_selected, dt_online=dt_online,
+                dt_known=picture_makers.draw_things_known(dt_selected),
+                invoke_models=found["invoke"], pictures_pending=found.get("pending", False))
+
+
+ASK_FOR, KEEP_ANSWER = 0.0, 60.0  # seconds the page waits for the servers; seconds an answer is kept
 
 
 def _ask_servers(questions: dict) -> dict:
-    """Ask the picture and model servers at once, each in its own thread, and wait at most ASK_FOR seconds in all: an
+    """Ask the picture servers at once, each in its own thread, and wait at most ASK_FOR seconds in all: an
     answer is kept KEEP_ANSWER seconds, and one still coming in time fills the cache for the next visit. Before this,
     the page asked them one after another on every visit and waited out each timeout (InvokeAI 15 s, the model
     servers 3 s: 18 s whenever those machines were off, 15 Dec 2026)."""
     app = current_app._get_current_object()
     if app.testing and not ASK_IN_THREADS:  # tests ask directly: no threads outliving a test, no answer kept between tests
         answers = {}
-        for name, (fn, default) in questions.items():
+        for name, (fn, _) in questions.items():
             try:
                 answers[name] = fn()
             except Exception:
@@ -200,14 +252,23 @@ def _ask_servers(questions: dict) -> dict:
     for job in waiting:
         job.join(max(0.0, end - time.monotonic()))
     with _ASK_LOCK:
-        return {name: _ASKED[name][1] if name in _ASKED and _ASKED[name][1] is not None else default
+        answers = {name: _ASKED[name][1] if name in _ASKED and _ASKED[name][1] is not None else default
                 for name, (_, default) in questions.items()}
+        answers["pending"] = any(job.is_alive() for job in waiting)
+        return answers
 
 
 def _local_servers() -> list[dict]:
     from app.services import ai_settings
 
     return [{"provider": p, "name": s["name"], "url": ai_settings.server_url(p), "default": s["default"]} for p, s in ai_settings.LOCAL_SERVERS.items()]
+
+
+@settings_bp.get("/local-models/<provider>")
+def local_models(provider: str):
+    if provider not in ai_settings.LOCAL_PROVIDERS:
+        abort(404)
+    return {"models": ai_settings.discover_models(provider)}, 200, {"Cache-Control": "no-store"}
 
 
 @settings_bp.post("/lmstudio")
@@ -308,6 +369,9 @@ def live_sync_now():
     if result.problem:
         flash(result.problem, "error")
     else:
+        from app.services import story_highlights
+
+        capturing = story_highlights.pipeline("capture")
         c = result.counts()
         flash(f"Synced to {result.live_date}: {c['transfers']} transfers, {c['scores']} match scores, {c['team stats']} team stat lines,"
               f" {c['injuries']} past injuries, {c['recovered']} players over an injury, {c['clubs']} clubs, {c['teams']} teams,"
@@ -318,7 +382,8 @@ def live_sync_now():
               f" {c['contracts added']} contracts added and {c['contracts kept current']} kept current,"
               f" {c['moods added'] + c['moods changed']} moods brought up to date,"
               f" {c['players updated']} players and {c['snapshots']} attribute snapshots."
-              + (f" {c['transfers waiting']} transfers wait for their player or team." if c["transfers waiting"] else ""), "success")
+              + (f" {c['transfers waiting']} transfers wait for their player or team." if c["transfers waiting"] else "")
+              + (" Checking for match replays in the background." if capturing else ""), "success")
     return redirect(url_for("settings.index", _anchor="live-sync"))
 
 
@@ -519,7 +584,11 @@ def add_writer(outlet_id: int):
         db.session.rollback()
         flash("A writer needs a name, a persona and a style.", "error")
         return redirect(url_for("settings.outlets") + f"#outlet-{outlet.id}")
+    from app.services.writer_backgrounds import initialise
+
     db.session.add(writer)
+    db.session.flush()
+    initialise(writer)
     db.session.commit()
     flash(f"{writer.name} joins {outlet.name}.", "success")
     return redirect(url_for("settings.outlets") + f"#writer-{writer.id}")

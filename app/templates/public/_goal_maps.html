@@ -1,0 +1,45 @@
+<script defer src="{{ url_for('static', filename='reel-theatre.js') }}"></script>
+<div id="goal-maps" hidden aria-label="Animated goal maps" role="region">
+  {% set fid = fixture.id if fixture is defined else page.fixture.id if page.fixture is defined else none %}
+  {% set reel = match_reel(fid, maps) if fid else none %}
+  {% if reel %}
+  <div class="gm-views" data-src="{{ url_for('match_player', fixture_id=fid, key=reel.key) }}" data-count="{{ reel.goals|length }}">
+    <div role="group" aria-label="Replay view">
+      <button type="button" class="gm-flat" aria-pressed="true">2D Tactical</button>
+      <button type="button" class="gm-broadcast" aria-pressed="false">3D Broadcast</button>
+    </div>
+    <button type="button" class="gm-expand" hidden>Full screen</button>
+  </div>
+  <div class="gm-status" role="status" hidden></div>
+  {% endif %}
+  <div class="gm-menu" aria-label="Choose a goal" role="group">
+    {% for e in maps %}
+    <button type="button" data-goal="{{ e.order }}" aria-pressed="{{ 'true' if loop.first else 'false' }}">
+      <b>{{ e.minute }}</b> {{ e.goal_map.steps[-1].name }}
+    </button>
+    {% endfor %}
+  </div>
+  {% if reel %}<div class="gm-stage" hidden></div>{% endif %}
+  <div class="gm-body">
+    <div class="gm-player">
+      <canvas role="img" aria-label="Goal move, attacking from left to right"></canvas>
+      <div class="gm-caption"></div>
+      <div class="gm-controls">
+        <button type="button" class="gm-play">▶ Play</button>
+        <input aria-label="Move through the goal" type="range" min="0" max="1000" value="0">
+        <button type="button" class="gm-speed" aria-label="Playback speed">1×</button>
+        <button type="button" class="gm-all">Play all</button>
+      </div>
+    </div>
+    <div class="gm-copy" aria-live="polite">
+      <div class="gm-score"></div>
+      <h3></h3>
+      <p></p>
+      <div class="gm-stats"></div>
+      <div class="gm-key">Solid lines show passes. Dashes connect touches. Gold shows the shot. Runs use tracking where available. Other movement, shot curves and timing are approximate.</div>
+    </div>
+  </div>
+</div>
+<script>
+{% include 'public/_goal_maps.js' %}
+</script>

@@ -3,33 +3,32 @@
 {% block title %}{{ p.name }}{% endblock %}
 {% block body %}
 {{ m.trail(crumbs('person', p.fm_uid), here=p.name) }}
-<div class="hero">
-  <div>
-    {% set picture = face_url(p.fm_uid) %}
-    {% if picture %}<img class="portrait cutout" src="{{ picture }}" alt="{{ p.name }}">
-    {% else %}<div class="portrait empty"><span>No picture yet</span></div>{% endif %}
-    <div class="source">
-      <form class="inline" method="post" action="{{ url_for('world.generate_picture', uid=p.fm_uid) }}">
-        <button class="btn" type="submit">{{ 'New picture' if picture else 'Generate picture' }}</button></form>
-      {% if picture %}<form class="inline" method="post" action="{{ url_for('world.age_up_picture', uid=p.fm_uid) }}">
-        <button class="btn" type="submit" {{ 'disabled' if age_job and not age_job.startswith('Done') }}
-                title="The same face at his age now, in the shirt of his club now, with the editing model">Age up / change shirt</button></form>{% endif %}
-      <form class="inline" method="post" enctype="multipart/form-data" action="{{ url_for('world.own_picture', uid=p.fm_uid) }}">
-        <label class="btn" title="A picture you made elsewhere: it is cut out (transparent) and put in the game">Use my picture…
-          <input type="file" name="picture" accept="image/png,image/jpeg,image/webp" hidden onchange="this.form.submit()"></label></form>
-    </div>
-    {% if age_job %}<p class="muted">{{ age_job }}</p>
-    {% if not age_job.startswith('Done') %}<script>setTimeout(() => location.reload(), 10000);  // show the picture when it is made</script>{% endif %}{% endif %}
-  </div>
-  <div>
+{% set picture = face_url(p.fm_uid) %}
+{% set photos = world_pictures('person:' ~ p.fm_uid, ('photograph',)) %}
+{% set wide = wide_face_url(p.fm_uid) or (photos[0].url if photos else none) %}
+{% set current = teams.get(p.team_uid) %}
+{% set lead = (bio.summary if bio else '') or (bio_sections[0].paragraphs|first if bio_sections else '') %}
+<header class="profile-cover player-cover">
+  {% if wide or picture %}<img class="cover-art {{ 'cover-photo' if wide else 'cover-face' }}" src="{{ wide or picture }}" alt="{{ p.name }}" fetchpriority="high">
+  {% else %}<div class="cover-type" aria-hidden="true">{{ p.name.split()|map('first')|join|truncate(3, True, '') }}</div>{% endif %}
+  <div class="cover-copy">
+    <div class="cover-kicker">{{ positions.label if positions and positions.label else p.staff_job or 'Profile' }}{% if p.nationality %} · {{ p.nationality }}{% endif %}</div>
     <h1>{{ p.name }}</h1>
-    <div class="sub">
-      {% if positions and positions.label %}<b>{{ positions.label }}</b> · {% endif %}
-      {% if p.staff_job and p.staff_job != 'Player' %}<b>{{ p.staff_job }}</b> of <a href="{{ url_for('world.club', uid=p.staff_club_uid or p.staff_team_uid) }}">{{ p.staff_team }}</a>{% if p.staff_since %} since {{ p.staff_since|month_year }}{% endif %}{% if p.staff_wage %} · £{{ '{:,}'.format(p.staff_wage) }} a week{% endif %}{% if p.staff_contract_ends %} until {{ p.staff_contract_ends|month_year }}{% endif %} · {% endif %}
-      {% if p.nationality %}{{ p.nationality }} · {% endif %}
-      {% if p.birth_date %}born {{ p.birth_date }}{% if age %} ({{ age }}){% endif %} · {% endif %}
-      {% for row in career.rows|map(attribute='team_uid')|unique %}{{ teams.get(row, {}).get('name', '') }}{% if not loop.last %} · {% endif %}{% endfor %}
-    </div>
+    {% if current %}<a class="cover-club" href="{{ m.team_href(p.team_uid, current) }}">{% if crest_url(current) %}<img src="{{ crest_url(current) }}" alt="">{% endif %}{{ current.name }}</a>{% endif %}
+    {% if lead %}<p>{{ lead|standfirst }}</p>
+    {% elif career.rows %}
+      {% set peak = career.rows|max(attribute='goals') %}
+      {% if peak.goals < 5 %}{% set peak = career.rows|max(attribute='apps') %}{% endif %}
+      {% set side = teams.get(peak.team_uid, {}).get('name') %}
+      {% if peak.apps and side %}
+        <p>In {{ peak.season|season }}, {{ p.name }} {% if peak.goals >= 5 %}scored {{ peak.goals }} goals in {{ peak.apps }} league games{% else %}made {{ peak.apps }} league appearance{{ 's' if peak.apps != 1 }}{% endif %} for {{ side }}{% if peak.assists and peak.assists >= 5 %}, setting up {{ peak.assists }} goals{% endif %}.</p>
+      {% endif %}
+    {% endif %}
+    {% if bio_sections or lead %}<a class="cover-link" href="#story">Read the story <span>→</span></a>
+    {% elif career.rows %}<a class="cover-link" href="#story">Explore the career <span>→</span></a>{% endif %}
+  </div>
+</header>
+<div class="profile-numbers">
     <div class="facts">
       <div class="fact"><b>{{ career.totals.apps }}</b><span>league games</span></div>
       <div class="fact"><b>{{ career.totals.goals }}</b><span>league goals</span></div>
@@ -37,6 +36,7 @@
       <div class="fact"><b>{{ awards|sum(attribute='wins') }}</b><span>awards won</span></div>
       {% if career.totals.national_apps %}<div class="fact"><b>{{ career.totals.national_apps }}</b><span>caps · {{ career.totals.national_goals }} goals{% if career.totals.u21_apps %} · U21 {{ career.totals.u21_apps }} caps, {{ career.totals.u21_goals }} goals{% endif %}</span></div>{% endif %}
     </div>
+</div>
     {% set feelings = club_feelings|selectattr('group', 'in', ('Legend', 'Icon'))|list
                      + club_feelings|selectattr('group', 'equalto', 'Favoured')|selectattr('level', 'ge', 50)|list
                      + club_feelings|selectattr('group', 'equalto', 'Disliked')|list %}
@@ -48,21 +48,22 @@
     {% if feelings %}<div class="club-feelings">{% for r in feelings %}
       <a class="pill {{ {'Legend': 'gold', 'Icon': 'gold', 'Favoured': 'green', 'Disliked': 'red'}[r.group] }}" href="{{ url_for('world.club', uid=r.club_uid) }}#relations"
          title="{{ r.reason_name ~ ', ' if r.reason_name }}level {{ r.level }}{{ ', kept for ever' if r.permanent }}">{{ r.group }} at {{ r.club_name }}</a>{% endfor %}</div>{% endif %}
-    {% if bio %}<p class="summary">{{ bio.summary }}</p>{% endif %}
-    <form class="inline" method="post" action="{{ url_for('world.write_bio', uid=p.fm_uid) }}" data-ai="Writing the biography">
-      {{ m.voice_select() }} <button class="btn" type="submit">{{ 'New bio' if bio else 'Write bio' }}</button></form>
-  </div>
-</div>
-
-{% set photos = world_pictures('person:' ~ p.fm_uid, ('photograph',)) %}
 {% set social = person_social(p.fm_uid) %}
-{{ m.tabs([('overview', 'Overview', None), ('story', 'Story', None if bio_sections else 'not written'),
-           ('stats', 'Stats', career.rows|length ~ ' seasons' if career.rows else None),
+{{ m.tabs([('overview', 'Overview', None), ('story', 'Story', None),
+           ('stats', 'Stats', player_seasons|length ~ (' season' if player_seasons|length == 1 else ' seasons') if career.rows else None),
            ('transfers', 'Transfers', transfers|length or None), ('photos', 'Photos', photos|length or None)]
            + ([('injuries', 'Injuries', injuries|length)] if injuries else [])
            + ([('social', 'Social', social.posts|length)] if social.posts else [])) }}
 
 <section class="tab-panel" id="overview">
+<div class="profile-meta">    <div class="sub">
+      {% if positions and positions.label %}<b>{{ positions.label }}</b> · {% endif %}
+      {% if p.staff_job and p.staff_job != 'Player' %}<b>{{ p.staff_job }}</b> of <a href="{{ url_for('world.club', uid=p.staff_club_uid or p.staff_team_uid) }}">{{ p.staff_team }}</a>{% if p.staff_since %} since {{ p.staff_since|month_year }}{% endif %}{% if p.staff_wage %} · £{{ '{:,}'.format(p.staff_wage) }} a week{% endif %}{% if p.staff_contract_ends %} until {{ p.staff_contract_ends|month_year }}{% endif %} · {% endif %}
+      {% if p.nationality %}{{ p.nationality }} · {% endif %}
+      {% if p.birth_date %}born {{ p.birth_date }}{% if age %} ({{ age }}){% endif %} · {% endif %}
+      {% for row in career.rows|map(attribute='team_uid')|unique %}{{ teams.get(row, {}).get('name', '') }}{% if not loop.last %} · {% endif %}{% endfor %}
+    </div>
+</div>
 {% if cabinet %}
 <h2>Trophy cabinet <small>{{ cabinet|sum(attribute='count') }} trophies</small></h2>
 <div class="cabinet">{% for card in cabinet %}{{ m.trophy_card(card, competitions, teams) }}{% endfor %}</div>
@@ -125,22 +126,33 @@
 </section>
 
 <section class="tab-panel" id="story">
-{% if bio_sections %}
-<h2>The story of {{ p.name }} <small>written from the save of {{ bio.game_date.strftime('%-d %B %Y') if bio.game_date else 'an unknown date' }}</small></h2>
-<div class="card story">{% for section in bio_sections %}{% if section.heading %}<h3>{{ section.heading }}</h3>{% endif %}
-  {% for paragraph in section.paragraphs %}<p>{{ paragraph }}</p>{% endfor %}{% endfor %}</div>
-{% endif %}
-{% if not bio_sections %}<h2>The story of {{ p.name }}</h2>
-<div class="card muted">No biography yet. "Write bio" at the top of the page writes one from the save.</div>{% endif %}
+{% include "world/_player_chronicle.html" %}
+<details class="chronicle-tools" {% if not bio %}open{% endif %}><summary>Biography and writing tools</summary>
+    <form class="inline" method="post" action="{{ url_for('world.write_bio', uid=p.fm_uid) }}" data-ai="Writing the biography">
+      {{ m.voice_select() }} <button class="btn" type="submit">{{ 'New bio' if bio else 'Write bio' }}</button></form>
+</details>
 </section>
 
 <section class="tab-panel" id="stats">
+{% if recorded_rates %}
+<h2>Performance per 90 <small>Last 180 days · Starts and substitutes</small></h2>
+<p>Each rate uses the minutes covered by that measure. Where match reports are incomplete, a verified FM league record can supply the season total.</p>
+{% for group in recorded_rates %}
+<details class="card" {{ 'open' if loop.first }}>
+<summary><b>{{ group.team }} · {{ group.competition }}</b> &nbsp; {{ group.reports }} matches · {{ group.recorded_minutes }} minutes</summary>
+<table class="stats"><thead><tr><th>Measure</th><th>Total</th><th>Minutes covered</th><th>Per 90</th></tr></thead><tbody>
+{% for key, figure in group.figures.items() %}
+<tr><td>{{ rate_labels[key] }}{% if figure.source %} <small>· {{ figure.source }}</small>{% endif %}</td><td>{{ figure.total }}</td><td>{{ figure.minutes }}</td><td><b>{{ '%.2f'|format(figure.per90) }}</b></td></tr>
+{% endfor %}
+</tbody></table></details>
+{% endfor %}
+{% endif %}
 {% if games %}<h2 id="games">Recent games <small>the game's form rows, kept after the reports are gone</small></h2>
 {% for t in games %}<div class="card"><p><b><a href="{{ url_for('world.club', uid=t.team_uid) }}">{{ t.team }}</a></b></p>
 <table class="stats"><tr><th>Date</th><th>Opponent</th><th>Score</th><th>Pos</th><th>Min</th><th>Rating</th><th>Gls</th><th>Ast</th><th>xG</th><th>Passes</th><th>Shots</th><th>Tck</th><th>Hdr</th><th>Itc</th><th>Km</th></tr>
 {% for g in t.games %}<tr><td>{{ g.played_on }}</td><td>{{ g.opponent or '?' }}{% if g.at_home is not none %} <span class="muted">({{ 'H' if g.at_home else 'A' }})</span>{% endif %}</td>
 <td>{% if g.score %}{{ g.result }} {{ g.score }}{% endif %}</td>
-{% if g.status == 'played' %}<td>{{ g.position or '' }}</td><td>{{ g.minutes }}{% if g.minute_off %} <span class="muted">(off {{ g.minute_off }})</span>{% endif %}</td><td>{{ '%.1f' % g.rating if g.rating else '' }}</td><td>{{ g.goals or '' }}</td><td>{{ g.assists or '' }}</td><td>{{ '%.2f' % g.xg if g.xg else '' }}</td>
+{% if g.status == 'played' %}<td>{{ g.position or '' }}{% if g.form_role %}<div class="muted">{{ g.form_role }}</div>{% endif %}</td><td>{{ g.minutes }}{% if g.minute_off %} <span class="muted">(off {{ g.minute_off }})</span>{% endif %}</td><td>{{ '%.1f' % g.rating if g.rating else '' }}</td><td>{{ g.goals or '' }}</td><td>{{ g.assists or '' }}</td><td>{{ '%.2f' % g.xg if g.xg else '' }}</td>
 <td>{{ g.passes_completed }}/{{ g.passes }}</td><td>{{ g.shots }}/{{ g.shots_on_target }}</td><td>{{ g.tackles_won }}/{{ g.tackles }}</td><td>{{ g.headers_won }}/{{ g.headers }}</td><td>{{ g.interceptions }}</td><td>{{ '%.1f' % g.distance if g.distance else '' }}</td>
 {% else %}<td colspan="12" class="muted">{{ g.status_word }}</td>{% endif %}</tr>{% endfor %}</table></div>{% endfor %}{% endif %}
 <h2>Career <small>the latest season first; league games, all club competitions and the national team on the right</small></h2>
@@ -185,6 +197,19 @@
 
 <section class="tab-panel" id="photos">
 <h2>Photos</h2>
+    <div class="source">
+      <form class="inline" method="post" action="{{ url_for('world.generate_picture', uid=p.fm_uid) }}">
+        <button class="btn" type="submit">{{ 'New picture' if picture else 'Generate picture' }}</button></form>
+      {% if picture %}<form class="inline" method="post" action="{{ url_for('world.age_up_picture', uid=p.fm_uid) }}">
+        <button class="btn" type="submit" {{ 'disabled' if age_job and not age_job.startswith('Done') }}
+                title="The same face at his age now, in the shirt of his club now, with the editing model">Age up / change shirt</button></form>{% endif %}
+      <form class="inline" method="post" enctype="multipart/form-data" action="{{ url_for('world.own_picture', uid=p.fm_uid) }}">
+        <label class="btn" title="A picture you made elsewhere: it is cut out (transparent) and put in the game">Use my picture…
+          <input type="file" name="picture" accept="image/png,image/jpeg,image/webp" hidden onchange="this.form.submit()"></label></form>
+    </div>
+    {% if age_job %}<p class="muted">{{ age_job }}</p>
+    {% if not age_job.startswith('Done') %}<script>setTimeout(() => location.reload(), 10000);  // show the picture when it is made</script>{% endif %}{% endif %}
+
 {% if photos %}{{ m.gallery(photos, request.path ~ '#photos') }}{% else %}<div class="card muted">No photos yet.</div>{% endif %}
 <div class="actions"><form class="inline" method="post" action="{{ url_for('world.make_action_photo', uid=p.fm_uid) }}">
   <button class="btn" type="submit" {{ 'disabled' if not face_url(p.fm_uid) }} title="From his current picture, with the editing model in Draw Things">Make an action photo</button></form>

@@ -175,6 +175,9 @@ def club_notebook(connection: Connection, club_uid: int) -> dict | None:
 
     from app.services import memories
 
+    from app.services.club_timeline import anchors
+
+    managers = q.club_managers(connection, club_uid)
     remembered = memories.for_club_text(club_uid, today or date.today())
     return {
         "game_date": str(today) if today else None,
@@ -183,6 +186,7 @@ def club_notebook(connection: Connection, club_uid: int) -> dict | None:
         "home_ground": ground["stadium"] if ground else None,
         "manager": {"name": manager["name"], "since": str(manager["staff_since"]) if manager["staff_since"] else None} if manager else None,
         "status": "the club's story up to the game date: it goes on, so end on where the club stands now, not on a farewell",
+        "timeline_dates": anchors(overview["honours"], managers),
         "honours": [{"competition": names.competition(h["competition_uid"]), "times": h["count"], **_runs(h["seasons"]),
                      "seasons": h["seasons"]} for h in overview["honours"]],
         "seasons": [{"season": q.season_label(x["season"]), "league": names.competition(x["league_uid"]),
@@ -198,7 +202,7 @@ def club_notebook(connection: Connection, club_uid: int) -> dict | None:
         "managers": [{"name": m["name"], "from": str(m["started"]) if m["started"] else None, "to": str(m["ended"]) if m["ended"] else "now",
                       **({} if m.get("current") else {"won": m["won"], "drawn": m["drawn"], "lost": m["lost"], "left": m["reason_name"] or None,
                                                        "league_titles": m["league_wins"] or None, "cups": m["cup_wins"] or None})}
-                     for m in q.club_managers(connection, club_uid) if m.get("current") or (not m["caretaker"] and m["games"] >= 10)] or None,
+                     for m in managers if m.get("current") or (not m["caretaker"] and m["games"] >= 10)] or None,
         **_great_nights(connection, club_uid, names),
         "club_background": {"text": old, "written": str(written) if written else None,
                             "use": "the curator's own text: facts the save does not hold (founding, ground, owners, money, the "
@@ -566,6 +570,8 @@ def match_report_facts(connection: Connection, fixture_id: int) -> dict | None:
     players = [dict(player, team=teams[player["side"]]) for side in report["sides"] for player in side["players"]
                if player["played"] and player["name"]]  # a writer cannot use a player without a name
 
+    feet = q.preferred_feet(connection, fixture_id, (p["person_uid"] for p in players))
+
     def side_line(side: dict) -> dict:
         row = {"team": names.team(side["team_uid"]), "possession": f"{side['possession']}%" if side.get("possession") is not None else None,
                "shots": side["shots"], "shots_on_target": side["shots_on_target"], "expected_goals": side["xg"],
@@ -579,6 +585,8 @@ def match_report_facts(connection: Connection, fixture_id: int) -> dict | None:
 
     def person(player: dict, rated: bool = True) -> dict:
         row = {"name": player["name"], "team": player["team"]}
+        if player["person_uid"] in feet:
+            row["preferred_foot"] = feet[player["person_uid"]]
         if rated and player["rating_shown"]:
             row["rating"] = round(player["rating_shown"], 1)
         line, pitch = _player_line(player), _on_pitch(player)
@@ -690,6 +698,7 @@ def match_notebook(connection: Connection, fixture_id: int) -> dict | None:
     every_shot = q._rows(connection, "select s.side, s.person_uid, s.minute, s.second, s.outcome, s.across, s.height, s.outside_box, s.range, p.name "
                                      "from match_shots s left join people p on p.fm_uid = s.person_uid where s.fixture_id = :f "
                                      "order by s.minute, s.second", f=fixture_id)
+    feet = q.preferred_feet(connection, fixture_id, set(scorers) | {sh["person_uid"] for sh in every_shot})
     shots = [sh for sh in every_shot if sh["outcome"] == "goal"]
     culprits = q._rows(connection, "select m.side, m.mistakes_leading_to_goal mistakes, p.name from match_players m join people p on p.fm_uid = m.person_uid "
                                    "where m.fixture_id = :f and coalesce(m.mistakes_leading_to_goal, 0) > 0", f=fixture_id)
@@ -712,6 +721,8 @@ def match_notebook(connection: Connection, fixture_id: int) -> dict | None:
         blamed = [c for c in culprits if c["side"] != g["side"]]  # the conceding side's mistakes: tied to the goal only when it is the only one
         if len(blamed) == 1 and blamed[0]["mistakes"] == 1 and conceded[blamed[0]["side"]] == 1:
             found["after_a_mistake_by"] = blamed[0]["name"]
+        if g["scorer_uid"] in feet:
+            found["preferred_foot"] = feet[g["scorer_uid"]]
         if g["scorer_uid"] in club_standing:
             found["standing_with_these_clubs"] = club_standing[g["scorer_uid"]]
         return found
@@ -744,6 +755,12 @@ def match_notebook(connection: Connection, fixture_id: int) -> dict | None:
     full = f["home_goals_after_extra_time"] is not None
     preview = db.session.query(MatchText).filter_by(date=day, home_uid=f["home_uid"], away_uid=f["away_uid"], kind=PREVIEW).first()
     meetings = data["meetings"][:5]
+    from app.services import match_replays
+    report_facts = match_report_facts(connection, fixture_id)
+    played = f["home_goals"] is not None
+    replayed = match_replays.notebook_facts(connection, fixture_id) if played else None
+    ref = f"match:{day}:{f['home_uid']}:{f['away_uid']}"
+    notes = match_replays.eyewitness_details(connection, [ref]) if played else []
     return {
         "date": str(day), "weekday": day.strftime("%A"), "competition": names.competition(f["competition_uid"]),
         "edition": data["edition"]["season_label"] if data["edition"] else None, "round": round_name, "is_final": data["is_final"],
@@ -761,6 +778,7 @@ def match_notebook(connection: Connection, fixture_id: int) -> dict | None:
         "chances_that_were_not_goals": [
             {"at": f"{sh['minute']}:{sh['second']:02d}", "team": names.team(f["home_uid"] if sh["side"] == 0 else f["away_uid"]),
              "player": sh["name"], "what": chance_words(sh["outcome"], sh["across"], sh["height"]),
+             **({"preferred_foot": feet[sh["person_uid"]]} if sh["person_uid"] in feet else {}),
              **({"from_outside_the_box": True} if sh["outside_box"] == 1 else {})}
             for sh in sorted((sh for sh in every_shot if sh["outcome"] != "goal" and sh["name"]), key=_chance_rank)[:CHANCES_TOLD]] or None,
         "mistakes_leading_to_goals": [f"{c['name']} ({names.team(f['home_uid'] if c['side'] == 0 else f['away_uid'])})"
@@ -772,7 +790,8 @@ def match_notebook(connection: Connection, fixture_id: int) -> dict | None:
         "head_to_head_before": {"home_wins": data["record"]["home"], "draws": data["record"]["drawn"], "away_wins": data["record"]["away"]},
         "last_meetings": [_result_from(m, f["home_uid"], names) | {"from_side_of": names.team(f["home_uid"])} for m in meetings],
         "preview": {"text": _colour(preview.text), "use": "colour only"} if preview else None,
-        "match_report": (report_facts := match_report_facts(connection, fixture_id)),
+        "match_report": {**(report_facts or {}), "replay": replayed} if replayed else report_facts,
+        **({"eyewitness_details": notes} if notes else {}),
         "players_we_know_of": known_players_facts(connection, fixture_id) if report_facts is None and f["home_goals"] is not None else None,
         "next_round": _next_round(after, names),
         "road_so_far": _road_so_far(edition, f, day, names) if edition and not edition["is_league"] else None,
