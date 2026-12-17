@@ -24,7 +24,7 @@ _PATTERNS = (
     r"\b(?:available|supplied) evidence\b",
     r"\brecords? (?:available|supplied)\b",
     r"\b(?:the|our|these) records? (?:does not|do not|did not|doesn't|don't|cannot|can't) (?:establish|confirm|show|list|give|"
-    r"say|cover|support|prove|record|include)\b",
+    r"say|cover|support|prove|record|include|tell|reveal|explain|capture)\b",
     r"\b(?:the|our|these) records? (?:establish|confirm|list|cover|show)s?\b(?! (?:his|her|their|a|an) (?:best|worst|run|start))",
     r"\b(?:in|from|on|of) (?:the|my|our|this) (?:notebook|data|database|archive)\b",
     r"\bdatabase\b",

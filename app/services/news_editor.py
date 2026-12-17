@@ -26,7 +26,7 @@ SIZES = ("full", "brief")
 CHEAP_MODELS = ("gpt-6-luna", "deepseek-flash")  # the editor is always a cheap hosted model
 FACT_WORDS = 160  # characters of a candidate's short facts
 
-RULES = """You are the editor-in-chief of a group of football papers in a football world (a Football Manager save). Each cycle
+RULES = """You are the editor-in-chief of a group of football papers in this football world. Each cycle
 the reporters bring you candidate stories for each paper. You decide what each paper prints.
 
 For each paper, choose its stories from ITS OWN candidates only (by id), most important first. The first is its front-page

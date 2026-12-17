@@ -69,7 +69,7 @@ PLAYER_VOICE = ("The player himself, media-trained: humble, thanks the fans and 
                 "clichés, never bites back hard; he writes one reply at most.")
 
 PROMPT = (
-    "You write a thread on a football social network in a world of a Football Manager save. The notebook (JSON) holds "
+    "You write a thread on a football social network in this football world. The notebook (JSON) holds "
     "the post that starts the thread, the facts around it, and the cast: fans with a handle, a club and a temper. Write "
     "{low} to {high} replies from the cast, as those people would really post: short (at most {length} characters), in "
     "English, each in its own voice and temper, with emojis where that fan would use them. They answer the post or one "
