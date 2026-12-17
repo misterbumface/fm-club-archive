@@ -16,7 +16,8 @@ datas = [
 ]
 # The archive's modules are imported inside functions (blueprints, services), and alembic loads the
 # migrations by file: name them all.
-hiddenimports = collect_submodules("app") + [
+hiddenimports = collect_submodules("app") + collect_submodules("openai.resources") + collect_submodules("openai.types") + [
+    "openai.lib.streaming.agents",
     "config",
     "app.services.archive_research",
     "app.services.investigations",

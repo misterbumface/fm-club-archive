@@ -6,12 +6,15 @@
   <div class="sub">{% if until %}{{ leads|length }} leads from {{ since.strftime('%-d %B %Y') }} to {{ until.strftime('%-d %B %Y') }}, best first.
   {% else %}No save is imported yet: the leads come from the saves.{% endif %}
   The outlets write from these: choose an outlet and a length, then “Write” for a draft (it takes up to a minute). <a href="{{ url_for('settings.outlets') }}">Outlets</a></div></div></div>
+{% if today %}
+<p class="note">The latest import covers games through {{ today.strftime('%-d %B %Y') }}. Coverage starts the day after the selected start date.</p>
 <form class="leads-window" method="get">
-  <label>From <input type="date" name="since" value="{{ since.isoformat() if since else '' }}"></label>
-  <label>to <input type="date" name="until" value="{{ until.isoformat() if until else '' }}"></label>
+  <label>From <input type="date" required max="{{ today.isoformat() }}" name="since" value="{{ since.isoformat() if since else '' }}"></label>
+  <label>to <input type="date" required max="{{ today.isoformat() }}" name="until" value="{{ until.isoformat() if until else '' }}"></label>
   <select name="kind"><option value="">every kind</option>{% for k in all_kinds %}<option value="{{ k }}" {{ 'selected' if k == kind }}>{{ k.replace('_', ' ') }}</option>{% endfor %}</select>
   <button class="btn" type="submit">Find</button>
 </form>
+{% endif %}
 <div class="card" style="margin-top:14px"><table>
   <tr><th class="n">Score</th><th>Kind</th><th>Lead</th><th>Date</th><th>Beats</th></tr>
   {% for row in rows %}{% set lead = row.lead %}<tr>

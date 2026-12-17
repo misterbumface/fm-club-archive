@@ -534,7 +534,7 @@ def _fit(w, lead, day, clips, workload):
     return score, lens, recall
 
 
-def commission(plans, day):
+def commission(plans, day, assignments=None):
     """Preserve specialist columns. Pass only public history to the writing threads."""
     if clock() != day:
         return
@@ -555,12 +555,15 @@ def commission(plans, day):
                 continue
             available = [w for w in pool if (life(w)["rest"] or "") < str(day)] or pool
             ranking = [(_fit(w, lead, day, history[w.id], workload[w.id]), w) for w in available]
-            (_, lens, recall), writer = max(ranking, key=lambda pair: pair[0][0])
+            preferred, question = (assignments or {}).get((plan.outlet.slug, lead.key), (None, ""))
+            (_, lens, recall), writer = max(ranking, key=lambda pair: (pair[1].id == preferred, pair[0][0]))
             workload[writer.id] += 1
             byline = writer.as_dict()
             if _age(byline["persona"]):
                 byline["persona"] = str(years(life(writer), day)) + "," + byline["persona"].split(",", 1)[-1]
-            if workload[writer.id] == 1:
+            if question:
+                byline["angle"] = question
+            elif workload[writer.id] == 1:
                 byline["angle"] = LENSES[lens][1]
             if recall and recall["headline"] not in recalled:
                 byline["past_coverage"] = recall

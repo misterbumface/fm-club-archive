@@ -5,6 +5,7 @@
   <div class="sub">Every news cycle publishes its editions at once. To correct one, unpublish it: it comes back here, where you
   edit, write again, reorder or drop articles, then publish it again. The first article of an edition is its front-page lead.</div></div>
   <a class="btn" style="margin-left:auto" href="{{ url_for('news.staff') }}">Staff</a></div>
+{% include "news/_site.html" %}
 
 
 {% include "news/_job.html" %}
@@ -29,7 +30,9 @@
 
 <section class="card" style="margin-top:18px">
   <h3>Make editions</h3>
-  {% if window %}
+  {% if not today %}
+    <p class="note">Import a save to set the game date and make editions.</p>
+  {% elif window %}
     <p class="note">The next news cycle runs from {{ window[0].strftime('%-d %B %Y') }} to {{ window[1].strftime('%-d %B %Y') }}
     (the game date of the newest save). Every active outlet gets one edition, published at once.
     {% if due %}An import makes the next editions by itself once the game reaches {{ due.strftime('%-d %B %Y') }} (two weeks after the last ones);
@@ -38,12 +41,15 @@
     <p class="note">Nothing is new since the last editions. Choose a window to make editions anyway.
     {% if due %}An import makes the next editions by itself once the game reaches {{ due.strftime('%-d %B %Y') }}.{% endif %}</p>
   {% endif %}
+  {% if today %}
+  <p class="note">The latest import covers games through {{ today.strftime('%-d %B %Y') }}. Coverage starts the day after the selected start date.</p>
   <form class="leads-window job-form" data-working="Writing…" method="post" action="{{ url_for('news.make_editions') }}">
-    <label>From <input type="date" name="since" value="{{ window[0].isoformat() if window else '' }}"></label>
-    <label>to <input type="date" name="until" value="{{ window[1].isoformat() if window else '' }}"></label>
+    <label>From <input type="date" name="since" value="{{ start.isoformat() }}" max="{{ today.isoformat() }}" required></label>
+    <label>to <input type="date" name="until" value="{{ today.isoformat() }}" max="{{ today.isoformat() }}" required></label>
     <button class="btn primary" type="submit" {{ 'disabled' if busy }}>Make editions now</button>
-    <a href="{{ url_for('world_soccer.leads') }}">See the story leads</a>
+    <button class="btn" type="submit" formmethod="get" formaction="{{ url_for('world_soccer.leads') }}">See the story leads</button>
   </form>
+  {% endif %}
 </section>
 
 {% if latest %}

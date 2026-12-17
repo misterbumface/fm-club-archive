@@ -141,7 +141,10 @@ def import_save_command(save_path: Path, lang_db: Path | None, editions: bool) -
 def _make_editions(since, until, min_days: int = 0) -> None:
     from app.services import editions as edition_service
 
-    result = edition_service.make_editions(since, until, progress=click.echo, min_days=min_days)
+    try:
+        result = edition_service.make_editions(since, until, progress=click.echo, min_days=min_days)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     if result:
         for refusal in result.refused:
             click.echo(f"  refused: {refusal}")
@@ -198,16 +201,22 @@ def backup_command(keep: int, backup_dir: Path | None) -> None:
 @click.option("--kind", default=None, help="Only this kind of lead (title, transfer, rising_star…).")
 def leads_command(since_text: str | None, until_text: str | None, limit: int, kind: str | None) -> None:
     """Show the story finder's leads for a window, best first (docs/media-plan.md)."""
-    from datetime import date, timedelta
+    from datetime import date
 
     from app.extensions import db
     from app.models import world as world_models
-    from app.services import world_queries
+    from app.services import editions
     from app.services.story_leads import find_leads
 
+    today = editions.imported_day()
+    try:
+        until = date.fromisoformat(until_text) if until_text else today
+        since = date.fromisoformat(since_text) if since_text else None
+        editions.check_window(today, since, until)
+        since = since or editions.manual_start(until)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     with db.engines[world_models.BIND].connect() as connection:
-        until = date.fromisoformat(until_text) if until_text else world_queries.game_date(connection)
-        since = date.fromisoformat(since_text) if since_text else until - timedelta(days=98)
         found = [lead for lead in find_leads(connection, since, until) if not kind or lead.kind == kind]
     click.echo(f"{len(found)} leads from {since} to {until}")
     for lead in found[:limit]:

@@ -213,7 +213,7 @@ def _export_stamp(site, followed: tuple[int, ...]) -> list:
 
     with site.app_context():
         tournament = public._major_tournament()
-        return [app_version(), public.SITE_NAME, sorted(followed), tournament and [tournament["uid"], tournament["label"]], public_site.offline()]
+        return [public.cutoff().isoformat(), app_version(), public.SITE_NAME, sorted(followed), tournament and [tournament["uid"], tournament["label"]], public_site.offline()]
 
 
 def _move_last_export(out_dir: Path, stamp: list) -> tuple[Path, dict[str, str], dict[str, str]]:
@@ -240,6 +240,8 @@ def export_site(site, out_dir: Path, followed: tuple[int, ...], progress: Callab
     round's paths rendered side by side by worker processes (in tests, or with one worker, by the site itself here). A story or
     a match whose data has not changed keeps its page from the last export (its links are still followed)."""
     stamp = _export_stamp(site, followed)
+    with site.app_context():
+        signature = news_signature()
     previous, last_pages, last_types = _move_last_export(out_dir, stamp)
     pages_made: dict[str, str] = {}
     export = Export(out_dir)
@@ -293,7 +295,7 @@ def export_site(site, out_dir: Path, followed: tuple[int, ...], progress: Callab
     (out_dir / "404.html").write_text(NOT_FOUND_HTML, encoding="utf-8")
     export.types["/404.html"] = "text/html"
     (out_dir / ".types.json").write_text(json.dumps(export.types), encoding="utf-8")
-    (out_dir / PAGES_FILE).write_text(json.dumps({"stamp": stamp, "pages": pages_made}), encoding="utf-8")  # last: only a finished export has it
+    (out_dir / PAGES_FILE).write_text(json.dumps({"stamp": stamp, "pages": pages_made, "news_signature": signature}), encoding="utf-8")  # last: only a finished export has it
     shutil.rmtree(previous, ignore_errors=True)
     progress(f"Exported {export.pages} pages ({export.kept} kept from the last export) and {export.assets} files: {_counts_words(counts)}")
     return export
@@ -526,7 +528,7 @@ def export_is_fresh(out_dir: Path) -> bool:
     if not stamp or not (out_dir / ".types.json").exists():
         return False
     try:
-        return not archive_changed_since(datetime.fromisoformat(stamp))
+        return export_signature(out_dir) == news_signature() and not archive_changed_since(datetime.fromisoformat(stamp))
     except Exception:  # noqa: BLE001 - no tables, odd stamps: render again
         return False
 
@@ -543,18 +545,18 @@ def publish(site, out_dir: Path, archive_name: str, followed: tuple[int, ...], t
             account: str | None = None, progress: Callable[[str], None] = lambda text: None, client: Cloudflare | None = None,
             reuse: bool = False, workers: int = EXPORT_WORKERS) -> dict:
     """Export the paper and put it on Cloudflare: the Worker, its files, its workers.dev address and the domain. The folder
-    is rendered again only when the archive changed since it was last rendered; ``reuse`` takes it as it is."""
+    is rendered again only when the archive changed since it was last rendered; ``reuse`` still checks for changed news."""
     started = time.time()
-    if (out_dir / ".types.json").exists() and (reuse or export_is_fresh(out_dir)):
+    with site.app_context():
+        fresh = (export_signature(out_dir) == news_signature() if reuse else export_is_fresh(out_dir))
+    if (out_dir / ".types.json").exists() and fresh:
         export = export_from_folder(out_dir)
         progress(f"Using the export on disk: {export.pages} pages and {export.assets} files, nothing changed since")
     else:
         export = export_site(site, out_dir, followed, progress, workers=workers)
-        try:
+        with site.app_context():
             set_setting(EXPORTED_SETTING, utc_now().isoformat(timespec="seconds"))
             set_setting(EXPORTED_VERSION_SETTING, app_version())
-        except Exception:  # noqa: BLE001 - no app context (tests): the stamp is not kept
-            pass
     manifest, files = manifest_of(out_dir)
     if len(manifest) > MAX_FILES:
         raise CloudflareError(f"The export holds {len(manifest)} files; Cloudflare takes at most {MAX_FILES}.")
@@ -574,5 +576,47 @@ def publish(site, out_dir: Path, archive_name: str, followed: tuple[int, ...], t
         address = f"https://{hostname}"
     result = {"when": datetime.now().isoformat(timespec="minutes"), "files": len(manifest), "pages": export.pages, "address": address,
               "script": script, "seconds": round(time.time() - started)}
+    result["news_signature"] = export_signature(out_dir)
     progress(f"Published {export.pages} pages and {len(manifest) - export.pages} files at {address}")
     return result
+
+
+def news_signature() -> str:
+    """Fingerprint the visible newspaper contents, including edits and removals."""
+    from sqlalchemy import func, select
+
+    from app.models import world
+    from app.models.world_soccer_article import WorldSoccerArticle as Article
+    from app.models.world_soccer_issue import WorldSoccerIssue as Issue
+    from app.services.edition_visibility import cutoff, visible
+
+    with db.engines[world.BIND].connect() as connection:
+        imported = connection.execute(select(func.max(world.WorldSave.imported_at))).scalar()
+    digest = hashlib.sha256(f"{cutoff()}|{imported}".encode())
+    issues = select(Issue.__table__).where(Issue.status == "published", visible()).order_by(Issue.id)
+    articles = (select(Article.__table__).join(Issue, Issue.id == Article.issue_id)
+                .where(Issue.status == "published", visible()).order_by(Article.id))
+    for query in (issues, articles):
+        for row in db.session.execute(query):
+            digest.update(repr(tuple(row)).encode())
+    return digest.hexdigest()
+
+
+def export_signature(out_dir: Path):
+    try:
+        return json.loads((out_dir / PAGES_FILE).read_text(encoding="utf-8")).get("news_signature")
+    except (OSError, ValueError):
+        return None
+
+
+def news_status() -> str:
+    last = last_publish()
+    if not last:
+        return "Site not published"
+    if last.get("error"):
+        return "Last publication failed"
+    if not last.get("news_signature"):
+        return "News sync unknown"
+    if last["news_signature"] != news_signature():
+        return "News changes to publish"
+    return "News in sync"

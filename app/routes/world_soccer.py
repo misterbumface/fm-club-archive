@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 
+from app.services.edition_visibility import visible
 from app.extensions import db
 from app.models import WorldSoccerArticle, WorldSoccerIssue, WorldSoccerStoryThread
 from app.services import story_leads, world_soccer
@@ -16,7 +17,7 @@ world_soccer_bp = Blueprint(
 @world_soccer_bp.route("/")
 def index():
     issue = (
-        WorldSoccerIssue.query.filter_by(status="published")
+        WorldSoccerIssue.query.filter_by(status="published").filter(visible())
         .order_by(
             WorldSoccerIssue.publication_date.desc(),
             WorldSoccerIssue.id.desc(),
@@ -25,7 +26,7 @@ def index():
     )
     if issue is None:
         issue = (
-            WorldSoccerIssue.query.filter_by(status="draft")
+            WorldSoccerIssue.query.filter_by(status="draft").filter(visible())
             .order_by(
                 WorldSoccerIssue.publication_date.desc(),
                 WorldSoccerIssue.id.desc(),
@@ -40,7 +41,7 @@ def index():
 @world_soccer_bp.route("/issues")
 def issues():
     published = (
-        WorldSoccerIssue.query.filter_by(status="published")
+        WorldSoccerIssue.query.filter_by(status="published").filter(visible())
         .order_by(
             WorldSoccerIssue.publication_date.desc(),
             WorldSoccerIssue.id.desc(),
@@ -48,7 +49,7 @@ def issues():
         .all()
     )
     drafts = (
-        WorldSoccerIssue.query.filter_by(status="draft")
+        WorldSoccerIssue.query.filter_by(status="draft").filter(visible())
         .order_by(
             WorldSoccerIssue.publication_date.desc(),
             WorldSoccerIssue.id.desc(),
@@ -63,7 +64,7 @@ def issues():
 @world_soccer_bp.route("/issues/<int:issue_id>")
 def issue(issue_id: int):
     row = db.session.get(WorldSoccerIssue, issue_id)
-    if row is None:
+    if row is None or not visible(row):
         abort(404)
     return _render_issue(row)
 
@@ -72,9 +73,9 @@ def issue(issue_id: int):
 def newsroom():
     draft_id = request.args.get("issue", type=int)
     draft = db.session.get(WorldSoccerIssue, draft_id) if draft_id else None
-    if draft is None or draft.status != "draft":
+    if draft is None or not visible(draft) or draft.status != "draft":
         draft = (
-            WorldSoccerIssue.query.filter_by(status="draft")
+            WorldSoccerIssue.query.filter_by(status="draft").filter(visible())
             .order_by(
                 WorldSoccerIssue.publication_date.desc(),
                 WorldSoccerIssue.id.desc(),
@@ -85,7 +86,7 @@ def newsroom():
         "world_soccer/newsroom.html",
         draft=draft,
         drafts=(
-            WorldSoccerIssue.query.filter_by(status="draft")
+            WorldSoccerIssue.query.filter_by(status="draft").filter(visible())
             .order_by(WorldSoccerIssue.publication_date.desc())
             .all()
         ),
@@ -236,21 +237,21 @@ def _render_issue(issue: WorldSoccerIssue):
 @world_soccer_bp.route("/leads")
 def leads():
     """The story finder's leads for one window, ranked: what the outlets would write about."""
-    from datetime import date, timedelta
+    from datetime import date
 
     from app.models import world as world_models
-    from app.services import world_queries
+    from app.services import editions, world_queries
 
+    today = editions.imported_day()
+    try:
+        until = date.fromisoformat(request.args["until"]) if request.args.get("until") else today
+        since = date.fromisoformat(request.args["since"]) if request.args.get("since") else None
+        if until or since:
+            editions.check_window(today, since, until)
+            since = since or editions.manual_start(until)
+    except ValueError as exc:
+        abort(400, description=str(exc))
     with db.engines[world_models.BIND].connect() as connection:
-        today = world_queries.game_date(connection)
-        try:
-            until = date.fromisoformat(request.args["until"]) if request.args.get("until") else today
-            since = date.fromisoformat(request.args["since"]) if request.args.get("since") else None
-        except ValueError:
-            abort(400)
-        if since is None and until is not None:  # no save imported yet: no game date, no leads
-            last = (WorldSoccerIssue.query.filter_by(status="published").order_by(WorldSoccerIssue.knowledge_cutoff.desc()).first())
-            since = last.knowledge_cutoff if last and last.knowledge_cutoff and last.knowledge_cutoff < until else until - timedelta(days=98)
         found = story_leads.find_leads(connection, since, until) if until else []
         nations = {n["fm_uid"]: n["name"] for n in world_queries._rows(connection, "select fm_uid, name from nations")}
     from app.services import article_writer, outlets as outlet_service
@@ -279,6 +280,8 @@ def write_lead():
     try:
         lead = article_writer.lead_from_dict(json.loads(request.form["lead"]))
         published = date.fromisoformat(request.form["published"])
+        from app.services import editions
+        editions.check_window(editions.imported_day(), None, published)
     except (KeyError, ValueError, TypeError):
         abort(400)
     if outlet is None:

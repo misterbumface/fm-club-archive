@@ -4,7 +4,6 @@ import pytest
 
 from app.services import article_writer as aw, editorial_evidence as ee, fact_check, outlets
 from app.services.story_leads import Lead
-from app.services.story_writer import StoryError
 from tests.test_outlets import _lead, fake_ai  # noqa: F401
 from tests.test_story_leads_now import _season
 from tests.test_world_pages import app, small_world, CHELSEA  # noqa: F401
@@ -87,8 +86,7 @@ def test_review_even_when_extractor_misses_both_times(small_world, monkeypatch):
     monkeypatch.setattr(aw, "_ask", lambda *a: draft)
     assert aw._fact_checked("local", "", "", notebook(), draft, _lead(), DAY)["standfirst"] == ""
     draft.update(headline=LIE, standfirst="")
-    with pytest.raises(StoryError, match="headline"):
-        aw._fact_checked("local", "", "", notebook(), draft, _lead(), DAY)
+    assert aw._fact_checked("local", "", "", notebook(), draft, _lead(), DAY)["headline"] == _lead().headline
 
 
 def test_column_editor_catches_unfounded_reaction(small_world, fake_ai, monkeypatch):
@@ -163,6 +161,12 @@ def test_delayed_derby_and_player_story_use_game_day(small_world):
     with small_world.connect() as c:
         facts = ee.match_facts(c, lead, day)
         assert "9 points from 3 games" in facts["home_place_now"]
+        assert "6 points from 2 games" in facts["home_place_before_matchday"]
+        clubs = [f"club:{CHELSEA}"]
+        games = ["2063-08-24: Chelsea 1-0 Arsenal, Chelsea won"]
+        split = ee.competition_split(c, clubs, games, day)
+        assert next(iter(split.values()))[0]["fixture_id"] == aw._game(c, lead)["id"]
+        assert not ee.competition_split(c, clubs, games, date(2063, 8, 23))
         assert aw._game(c, lead)
         claim = dict(team="Chelsea", kind="place", points=9)
         assert fact_check.Checker(c, day).check(claim).verdict == "right"

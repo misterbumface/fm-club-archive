@@ -1,4 +1,4 @@
-"""One performance line per recorded role, matching opening duty and club."""
+"""Unranked role evidence, with separate recorded and fixed-duty minutes."""
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
@@ -6,6 +6,22 @@ from functools import lru_cache
 
 from app.services import world_queries as q
 from app.services.player_season_totals import METRICS
+
+# FM24 role names match fm_tactics.ROLES. Keep derived duties out of raw plans.
+SINGLE_DUTY = {
+    **dict.fromkeys(("Advanced Forward", "Poacher", "Trequartista", "Raumdeuter", "Shadow Striker"), "Attack"),
+    **dict.fromkeys(
+        ("False Nine", "Enganche", "Box to Box Midfielder", "Carrilero", "Regista", "Roaming Playmaker"), "Support"
+    ),
+    **dict.fromkeys(("Goalkeeper", "Anchor", "Half Back", "No Nonsense Full Back", "Inverted Full Back"), "Defend"),
+}
+
+
+def resolve_duty(game):
+    if "recorded_duty" not in game:
+        game["recorded_duty"] = game["duty"]
+    game["duty"] = game["recorded_duty"] or SINGLE_DUTY.get(game["role"])
+
 
 FINISH = ("goals", "conversion", "on_target_pct", "shots_on_target")
 LINK = ("xa", "key_passes", "assists", "passes_completed", "goals")
@@ -233,6 +249,7 @@ def board(c, args, pools, places, reference, position, start, day, days, role=No
     available = set()
     coverage = known = 0
     for g in games:
+        resolve_duty(g)
         if records:
             snap = records.get((g["uid"], g["team"], g["league_id"]))
             if snap and g["played_on"] >= snap["season_start"]:
@@ -320,6 +337,16 @@ def board(c, args, pools, places, reference, position, start, day, days, role=No
             **stats,
         )
         row["position"] = position
+        measured = [
+            g for g in sample if metrics != KEEP or (g["xg_on_target_faced"] is not None and g["faced"] is not None)
+        ]
+        row["recorded_minutes"] = sum(g["mins"] for g in measured if g["recorded_duty"])
+        row["derived_minutes"] = row["minutes"] - row["recorded_minutes"] if job else 0
+        row["in_season"] = all(g.get("snapshot") for g in measured)
+        if metrics == KEEP and row["shots"] < MIN_SHOTS:
+            row["xg_gap_per_100"] = None
+            provisional.append(row)
+            continue
         # A shotless spell still contributes zero goals and zero shots on target.
         # Percentages with no attempts have no observed value.
         observed = [m for m in metrics if row[m] is not None]
@@ -371,29 +398,43 @@ def combine(parts, minimum, min_shots):
     players = defaultdict(list)
     for part in parts:
         players[part["uid"], part["team"], part["league_id"]].append(part)
-    ranked, thin = [], []
+    eligible, thin = [], []
     for group in players.values():
         group.sort(key=lambda x: -x["minutes"])
         row = {key: group[0][key] for key in ("uid", "team", "league_id", "club", "competition", "name")}
-        scored = [p for p in group if "score" in p]
-        minutes = sum(p["minutes"] for p in scored)
+        # Retain evidence even when no comparable peers or too few keeper shots.
+        minutes = sum(p["minutes"] for p in group)
         row.update(
             parts=group,
             minutes=minutes,
-            starts=sum(p["starts"] for p in scored),
-            unscored_minutes=sum(p["minutes"] for p in group) - minutes,
-            shots=sum(p["shots"] for p in scored),
+            starts=sum(p["starts"] for p in group),
+            shots=sum(p["shots"] for p in group),
+            role_scores={},
         )
-        if not minutes or minutes < minimum or (group[0]["metrics"] == KEEP and row["shots"] < min_shots):
-            thin.append(row)
-            continue
-        row["score"] = sum(p["score"] * p["minutes"] for p in scored) / minutes
-        ranked.append(row)
-    ranked.sort(key=lambda r: (-r["score"], -r["minutes"], r["uid"], r["team"]))
-    for i, r in enumerate(ranked):
-        r["rank"] = ranked[i - 1]["rank"] if i and ranked[i - 1]["score"] == r["score"] else i + 1
-    thin.sort(key=lambda r: -r["minutes"])
-    return ranked, thin
+        by_role = defaultdict(list)
+        for part in group:
+            if "score" in part:
+                by_role[part["role"]].append(part)
+        for name, spells in by_role.items():
+            n = sum(p["minutes"] for p in spells)
+            if n >= 450 and (spells[0]["metrics"] != KEEP or sum(p["shots"] for p in spells) >= min_shots):
+                row["role_scores"][name] = dict(minutes=n, value=sum(p["score"] * p["minutes"] for p in spells) / n)
+        (eligible if minutes >= minimum else thin).append(row)
+    for subset in (eligible, thin):
+        subset.sort(key=lambda r: (r["name"].casefold(), r["uid"], r["team"]))
+    return eligible, thin
+
+
+def evidence_scope(row):
+    """Use unrounded coverage and reject mixed seasons, even for long windows."""
+    season = row["season_minutes"]
+    valid = season and 0 < row["minutes"] <= season and all(p["in_season"] for p in row["parts"])
+    row["coverage_pct"] = round(100 * row["minutes"] / season, 2) if valid else None
+    row["season_claim_allowed"] = bool(valid and row["minutes"] * 10 >= season * 9)
+    for part in row["parts"]:
+        part["season_measures"] = [
+            k for k, n in part["covered"].items() if valid and part.get(k) is not None and n * 10 >= season * 9
+        ]
 
 
 def season_averages(c, data, records=None):

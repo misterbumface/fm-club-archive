@@ -933,3 +933,18 @@ def test_live_match_without_header_and_without_article(site):
     assert "Match stats" in page and "Woodwork" in page and "Estimated possession" in page
     assert "Penalty scored" in page and "45+2′" in page and "Yellow card" in page
     assert "no detailed report" not in page and 'id="commentary"' not in page
+
+
+def test_import_limits_public_stories_before_deduplication(site):
+    from app.models import world
+
+    with db.engines[world.BIND].begin() as connection:
+        connection.execute(world.WorldSave.__table__.insert(), {"file_name": "main.fm", "game_date": date(2063, 10, 19)})
+    client = site.test_client()
+    front = client.get("/").get_data(as_text=True)
+    assert "Chelsea ten from ten" in front and "run goes on" not in front and "Local preview" not in front
+    later = WorldSoccerArticle.query.filter_by(headline="English clubs in Europe").one()
+    assert client.get(f"/story/{later.id}").status_code == 404
+    with db.engines[world.BIND].begin() as connection:
+        connection.execute(world.WorldSave.__table__.update().values(game_date=date(2063, 10, 27)))
+    assert client.get(f"/story/{later.id}").status_code == 200

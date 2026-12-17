@@ -158,7 +158,9 @@ def _matches(conn, ref, reel):
 
 def story_highlights(article):
     catalog = _catalog()
-    if not catalog or article.section == "Coming up" or article.issue.status != "published":
+    from app.services.edition_visibility import visible
+
+    if not catalog or article.section == "Coming up" or article.issue.status != "published" or not visible(article.issue):
         return []
     refs = dict.fromkeys(link.world_ref for link in article.entity_links if link.world_ref in catalog)
     # Older articles predate editorial choices. New articles explicitly store a choice or null.

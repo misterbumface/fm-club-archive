@@ -4,6 +4,7 @@
 <div class="hero"><div><h1>The newsstand</h1>
   <div class="sub">The world's papers and magazines, newest first.{% if drafts %} <a href="{{ url_for('news.desk') }}">{{ drafts }} draft edition{{ '' if drafts == 1 else 's' }} on the desk</a>.{% endif %}</div></div>
   <a class="btn" style="margin-left:auto" href="{{ url_for('news.staff') }}">Staff</a></div>
+{% include "news/_site.html" %}
 {% if waiting and not job.busy %}<div class="card desk-job" style="margin-top:14px">A new save is waiting: <b>{{ waiting.name }}</b>
   (saved {{ waiting.modified.strftime('%-d %b, %H:%M') }}).
   <form class="job-form" data-working="Importing…" method="post" action="{{ url_for('news.import_save') }}" style="display:inline"><input type="hidden" name="save" value="{{ waiting.name }}">

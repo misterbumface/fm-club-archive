@@ -85,7 +85,7 @@ def index():
         app_version=_app_version(), followed=_followed_rows(), tunnel=public_site.status(), site_offline=public_site.offline(),
         cloudflare_token_configured=bool(stored_key(site_publish.TOKEN_KEY)), publish_hostname=site_publish.setting(site_publish.HOSTNAME_SETTING) or "",
         publish_account=site_publish.setting(site_publish.ACCOUNT_SETTING) or "", publish_workers=site_publish.export_workers(),
-        publish_worker_choices=site_publish.EXPORT_WORKER_CHOICES, last_publish=site_publish.last_publish(),
+        publish_worker_choices=site_publish.EXPORT_WORKER_CHOICES, last_publish=site_publish.last_publish(), news_status=site_publish.news_status(),
         job=save_jobs.job(), **_live_panel(archive),
     )
 

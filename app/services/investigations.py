@@ -11,7 +11,7 @@ SPEC = {
         "since",
     ),
     "rankings": (
-        "Default fm ranks verified FM league season averages for all positions by unrounded rating, including substitutes. Position filters by most minutes. For diagnostic role and duty percentiles use profile role, weighted by recorded minutes. Other profiles use starts. Optional role name and duty (Attack, Support, Defend, Automatic, Unknown). Other profiles are position-wide. striker support/attack, wing provider/attack/support, ten support/attack/build, "
+        "Default fm ranks verified FM league season averages for all positions by unrounded rating, including substitutes. Position filters by most minutes. Use profile role for unranked measures. Cite measured and season minutes. Below 90% or unknown coverage, describe only the sample. Request a named role for its optional 450-minute score. Other profiles use starts. Optional role name and duty (Attack, Support, Defend, Automatic, Unknown). Other profiles are position-wide. striker support/attack, wing provider/attack/support, ten support/attack/build, "
         "central build/support/attack/recover, holding recover/build/support, wide_back provider/recover/build, "
         "centre_back cover/build/recover, keeper save/distribute. Also create/press except keeper and centre_back, circulate for "
         "central/holding/centre_back/wide_back. Build and create include progressive passes. Default leading leagues. Optional club or player "
@@ -83,7 +83,17 @@ class Investigations:
         return dict(u=uid, l=league["id"], a=str(start), d=str(self.day))
 
     def match_file(self, fixture, section="overview"):
-        fid = int(str(fixture).removeprefix("match:"))
+        ref = str(fixture).removeprefix("match:")
+        if ":" in ref:
+            when, home, away = ref.split(":")
+            rows = q._rows(self.c, """select id from fixtures where date=:when and date<=:day
+                            and home_uid=:home and away_uid=:away and home_goals is not null
+                            and away_goals is not null limit 2""", when=when, day=str(self.day),
+                           home=int(home), away=int(away))
+            if len(rows) != 1:
+                raise ValueError("Expected one completed fixture by the archive cutoff")
+            ref = rows[0]["id"]
+        fid = int(ref)
         if not 0 < fid < 2**63 or not q._one(
             self.c, "select id from fixtures where id=:i and date<=:d", i=fid, d=str(self.day)
         ):
@@ -305,9 +315,16 @@ class Investigations:
                     season_average_source="FM league record" if r["fm_verified"] else "Match report estimate",
                     estimated_season_average=None if r["fm_verified"] else r["season_avg"],
                     rated_appearances=r["rated_games"],
-                    rank=r.get("rank"),
-                    pool=data["total"],
-                    score=round(r["score"], 2) if "score" in r else None,
+                    coverage_pct=r["coverage_pct"],
+                    season_claim_allowed=r["season_claim_allowed"],
+                    **(
+                        {
+                            "role_score": round(r["role_scores"][role]["value"], 2),
+                            "role_score_minutes": r["role_scores"][role]["minutes"],
+                        }
+                        if role in r["role_scores"]
+                        else {}
+                    ),
                     scope="Domestic only" if data["local_only"] else "Leading league benchmark",
                     since=str(data["start"]),
                     starts=r["starts"],
@@ -316,18 +333,29 @@ class Investigations:
                     assignments=[
                         dict(
                             role=p["role"],
-                            opening_duty=p["duty"],
+                            duty=p["duty"],
+                            opening_duty=p["duty"] if p["recorded_minutes"] else None,
+                            recorded_duty_minutes=p["recorded_minutes"],
+                            fixed_duty_minutes=p["derived_minutes"],
+                            season_measures=p["season_measures"],
+                            **(
+                                {
+                                    "shots_faced": p["shots"],
+                                    "goals_conceded": p["conceded"],
+                                    "xg_on_target_faced": round(p["expected"], 3),
+                                }
+                                if p["position"] == "keeper"
+                                else {}
+                            ),
                             position=p["position"],
                             minutes=p["minutes"],
-                            score=round(p["score"], 2) if "score" in p else None,
                             score_group=p.get("score_pool"),
                             score_peers=p.get("score_peers"),
                             elite_group=p.get("benchmark"),
                             elite_peers=p.get("peers"),
-                            measure_average=p.get("metric_average"),
                             covered_minutes=p["covered"],
                             recovered_from_league_record=p["recovered"],
-                            percentiles={m:round(v,1) for m,v in p.get("percentiles",{}).items()},
+                            percentiles={m: round(v, 1) for m, v in p.get("percentiles", {}).items()},
                             figures={m: round(p[m], 3) if p[m] is not None else None for m in p["metrics"]},
                             elite_reference_medians={
                                 m: round(b["elite"], 3) if b["elite"] is not None else None
@@ -336,9 +364,10 @@ class Investigations:
                         )
                         for p in r["parts"]
                     ],
-                    caveat="Per 90 except conversion, accuracy and on_target_pct in %, keeper gap per 100 faced. "
-                    "Role scores include substitute minutes. Estimates include subs of 15+ minutes. Losses are per 100 attempted passes. Lower losses and offsides score higher. Duty requires a matching opening plan. Unranked samples are insufficient. "
-                    "Position benchmarks are broader than role peers. No projection across leagues.",
+                    caveat="Cite role minutes out of season minutes. Use only season_measures for season claims "
+                    "(at least 90% covered). Otherwise describe only the measured sample. Fixed duty comes from "
+                    "the role, not the opening plan. Counts per 90, accuracy and conversion in %, keeper gap per "
+                    "100 faced, losses per 100 attempted passes. Lower losses and offsides score higher.",
                 )
                 for r in rows
             ]

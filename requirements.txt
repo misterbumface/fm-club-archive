@@ -13,3 +13,4 @@ numpy>=2.0
 # The Mac app (macapp/, docs/mac-app-plan.md): its window and server
 pywebview==6.2.1
 waitress==3.0.2
+openai==3.71.0

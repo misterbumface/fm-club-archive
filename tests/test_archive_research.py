@@ -626,3 +626,43 @@ def test_primary_rank_is_fm_average_without_tactical_or_shot_requirements(desk):
     result = json.loads(desk.answer("rankings", {"league": LEAGUE}))["data"]
     assert [r["rank"] for r in result] == [1, 1, 3]
     assert all(r["season_average"] == 7.18 and "score" not in r for r in result)
+
+
+def test_reviewed_lessons_transfer_across_clubs_and_stay_private(tmp_path, desk):
+    from datetime import timedelta
+    from app.services.reporters_journal import Journal, LESSONS
+
+    path = tmp_path / "reporter-questions.sqlite3"
+    journal = Journal(path, 21)
+    reviewed = desk.day - timedelta(days=1)
+    assert journal.lessons(desk.day) == []
+    with pytest.raises(ValueError):
+        journal.teach(reviewed, 123, ["unreviewed model text"])
+    for _ in range(2):
+        journal.teach(reviewed, 123, list(LESSONS))
+    assert not journal.lessons(reviewed)
+    assert not Journal(path, 22).lessons(desk.day)
+    assert not journal.recall(desk.day, {"club:1"})
+    codes = Journal(path, 21).lessons(desk.day)
+    assert codes == list(LESSONS)
+    stages = []
+
+    def complete(messages, research):
+        stages.append(research)
+        assert all(text in messages[0]["content"] for text in LESSONS.values())
+        return '{"calls":[]}' if research else "story"
+
+    assert file_match(desk, complete, notebook=True, five_ws=True, reporter={"name": "Paco"},
+                      lesson_codes=codes) == "story"
+    assert True in stages and stages[-1] is False
+
+
+def test_dated_schedule_and_inclusive_meetings(desk):
+    desk.c.exec_driver_sql("update fixtures set as_of='2063-08-25' where date>'2063-08-24'")
+    assert not desk.inspect("Chelsea", "schedule")
+    desk.c.exec_driver_sql("update fixtures set as_of='2063-08-23' where date='2063-08-31'")
+    fixtures = desk.inspect("Chelsea", "schedule")
+    assert fixtures and all(f["date"] == "2063-08-31" and not any("goals" in k for k in f) for f in fixtures)
+    meetings = desk.inspect("Chelsea", f"meetings:{desk.fixture['away_uid']}")
+    assert meetings[0]["fixture"] == desk.fixture_id
+    assert all(f["date"] <= "2063-08-24" for f in meetings)

@@ -1,5 +1,7 @@
 # Match centre and replay queues
 
+**17 December 2026 · Reporting evidence.** For key chances passed to the newsroom, the precise shooting position supplies the side when available. A broad delivery lane can describe a different part of the move. The change concerns the reporter’s description and leaves the underlying replay unchanged. See [match evidence](../app/services/match_replays.py) and [regression tests](../tests/test_match_replays.py).
+
 ## Watching a match
 
 The match page combines the result and teams with available match records. [Match desk](../app/services/match_desk.py) builds automated copy, context and chance summaries from stored facts on demand. A commissioned report can sit above the automated version. [Text commentary](../app/services/match_text.py) is prepared privately and read from saved results. A match can have a report without commentary, tactical tracking or a 3D reel.

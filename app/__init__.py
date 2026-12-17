@@ -95,6 +95,7 @@ def _configure_logging(app: Flask) -> None:
 def _register_blueprints(app: Flask) -> None:
     from flask import redirect, request
 
+    from app.public import public_bp
     from app.routes.assets import assets_bp
     from app.routes.news import news_bp
     from app.routes.settings import settings_bp
@@ -103,6 +104,7 @@ def _register_blueprints(app: Flask) -> None:
     from app.routes.world_soccer import world_soccer_bp
 
     app.register_blueprint(news_bp)
+    app.register_blueprint(public_bp, url_prefix="/preview")
     app.register_blueprint(world_bp)
     app.register_blueprint(world_soccer_bp)
     app.register_blueprint(settings_bp)

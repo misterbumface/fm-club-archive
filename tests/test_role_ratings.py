@@ -30,7 +30,7 @@ def test_comparison_widens_without_mixing_player_minutes(monkeypatch):
             club="Club",
             competition="League",
             league_id=league,
-            role="Advanced Forward",
+            role="Inside Forward",
             duty=job,
             shots=30,
             goals=uid,
@@ -81,13 +81,20 @@ def test_weight_uses_minutes_and_checks_eligibility_after_combining():
             score=score,
             shots=1,
             starts=1,
+            role="Complete Forward",
             metrics=rr.FINISH,
         )
 
     result, other = rr.combine([spell(1, 360, 60), spell(1, 180, 90), spell(2, 180, 100)], 450, 20)
-    assert len(result) == 1 and result[0]["score"] == 70 and result[0]["minutes"] == 540
+    assert (
+        len(result) == 1 and result[0]["role_scores"]["Complete Forward"]["value"] == 70 and result[0]["minutes"] == 540
+    )
     assert len(other) == 1 and "score" not in other[0]
-    assert rr.combine([spell(1, 540, 70)], 450, 20)[0][0]["score"] == 70
+    assert not {"rank", "score"} & result[0].keys()
+    split = [spell(1, 360, 60), dict(spell(1, 180, 90), role="Advanced Forward")]
+    assert rr.combine(split, 450, 20)[0][0]["role_scores"] == {}
+    assert rr.combine([spell(1, 449, 70)], 90, 20)[0][0]["role_scores"] == {}
+    assert rr.combine([spell(1, 450, 70)], 90, 20)[0][0]["role_scores"]["Complete Forward"]["value"] == 70
 
 
 def test_one_missing_role_can_use_verified_balance_without_splitting():
@@ -126,3 +133,86 @@ def test_stored_average_has_priority_over_estimate(monkeypatch):
     assert row["season_avg"] == 7.18 and row["fm_verified"] and row["score"] == 70
     rr.season_averages(None, data, {})
     assert row["season_avg"] == 6.9 and not row["fm_verified"]
+
+
+def test_fixed_duty_merges_minutes_without_changing_the_opening_plan(monkeypatch):
+    assert set(rr.SINGLE_DUTY) <= set(rr.ROLE)
+    for name in ("Advanced Forward", "Shadow Striker", "Raumdeuter"):
+        g = dict(role=name, duty=None)
+        rr.resolve_duty(g)
+        assert g["duty"] == "Attack" and g["recorded_duty"] is None
+    for name in ("Complete Forward", "Central Defender", "Inside Forward", "Sweeper Keeper", "Winger"):
+        g = dict(role=name, duty=None)
+        rr.resolve_duty(g)
+        assert g["duty"] is None
+    g = dict(role="Raumdeuter", duty="Support")
+    rr.resolve_duty(g)
+    assert g["duty"] == "Support"
+    base = dict(
+        uid=1,
+        team=2,
+        league_id=3,
+        role="Raumdeuter",
+        shots=3,
+        shots_on_target=1,
+        goals=1,
+        offsides=0,
+        name="Example",
+        club="Club",
+        competition="League",
+    )
+    games = [dict(base, duty="Attack", mins=111), dict(base, duty=None, mins=118)]
+    monkeypatch.setattr(rr.q, "_rows", lambda *a, **kw: games)
+    d = rr.board(
+        None,
+        {"league": 3, "minimum": 90},
+        "",
+        "",
+        [{"uid": 3}],
+        "wing",
+        date(2064, 7, 1),
+        date(2064, 12, 9),
+        180,
+        duty="Attack",
+    )
+    (part,) = d["parts"]
+    assert (part["minutes"], part["recorded_minutes"], part["derived_minutes"]) == (229, 111, 118)
+
+
+def test_season_claim_requires_measured_minutes_for_each_stat():
+    part = dict(covered={"goals": 900, "xa": 899}, goals=0, xa=1, in_season=True)
+    r = dict(minutes=900, season_minutes=1000, parts=[part])
+    rr.evidence_scope(r)
+    assert r["season_claim_allowed"] and part["season_measures"] == ["goals"]
+    for measured, total in [(696, 934), (900, None), (1001, 1000)]:
+        row = dict(r, minutes=measured, season_minutes=total, parts=[dict(part, covered={"goals": measured})])
+        rr.evidence_scope(row)
+        assert not row["season_claim_allowed"] and not row["parts"][0]["season_measures"]
+    part["in_season"] = False
+    rr.evidence_scope(r)
+    assert r["coverage_pct"] is None and not r["season_claim_allowed"]
+
+
+def test_thin_keeper_has_raw_evidence_but_no_rating(monkeypatch):
+    g = dict(
+        uid=1,
+        team=2,
+        league_id=3,
+        role="Goalkeeper",
+        duty=None,
+        mins=90,
+        name="Keeper",
+        club="Club",
+        competition="League",
+        faced=2,
+        xg_on_target_faced=0.5,
+        goals_conceded=1,
+    )
+    monkeypatch.setattr(rr.q, "_rows", lambda *a, **kw: [dict(g) for _ in range(7)])
+    d = rr.board(
+        None, {"league": 3, "minimum": 450}, "", "", [{"uid": 3}], "keeper", date(2064, 7, 1), date(2064, 12, 9), 180
+    )
+    (r,) = d["rows"]
+    (p,) = r["parts"]
+    assert (p["shots"], p["conceded"], p["expected"]) == (14, 7, 3.5)
+    assert not r["role_scores"] and "percentiles" not in p and p["xg_gap_per_100"] is None

@@ -507,3 +507,75 @@ def test_directory_follows_staff_and_only_counts_published_work(app):
     person.active = False
     db.session.commit()
     assert target not in client.get("/writers").get_data(as_text=True)
+
+
+def test_desk_uses_last_real_window_and_ignores_future_issues(app, small_world, monkeypatch):
+    from app.services import save_jobs, story_leads
+    previous = AS_OF - timedelta(days=4)
+    for day in (previous, AS_OF, AS_OF + timedelta(days=6)):
+        db.session.add(WorldSoccerIssue(edition_name="Paper", publication_date=day, knowledge_cutoff=day, status="published"))
+    db.session.commit()
+    assert editions.next_cycle_due() == AS_OF + timedelta(days=editions.CYCLE_DAYS)
+    monkeypatch.setattr(story_leads, "find_leads", lambda *args: [])
+    client = app.test_client()
+    for path in ("/desk", "/world-soccer/leads"):
+        response = client.get(path)
+        assert response.status_code == 200
+        html = response.get_data(as_text=True)
+        assert html.count(f'max="{AS_OF}"') >= 2
+        assert f'value="{AS_OF}"' in html and f'value="{previous}"' in html
+    calls = []
+    monkeypatch.setattr(save_jobs, "start_editions", lambda app, start, end: calls.append((start, end)))
+    for start, end in [(previous, AS_OF + timedelta(days=1)), (AS_OF, previous), (AS_OF, AS_OF)]:
+        data = {"since": str(start), "until": str(end)}
+        assert client.post("/desk/make", data=data).status_code == 302
+        assert client.get("/world-soccer/leads", query_string=data).status_code == 400
+        with pytest.raises(ValueError):
+            editions.make_editions(start, end)
+    assert not calls
+    assert client.post("/desk/make", data={"since": str(previous), "until": str(AS_OF)}).status_code == 302
+    assert calls == [(previous, AS_OF)]
+
+
+def test_no_game_date_no_manual_cycle(app, small_world, monkeypatch):
+    from app.services import save_jobs
+    monkeypatch.setattr(editions, "imported_day", lambda: None)
+    monkeypatch.setattr(save_jobs, "start_editions", lambda *args: pytest.fail("queued without a save"))
+    client = app.test_client()
+    assert b'Make editions now' not in client.get("/desk").data
+    assert b'name="since"' not in client.get("/world-soccer/leads").data
+    assert client.post("/desk/make", data={"since": "2063-06-10", "until": str(AS_OF)}).status_code == 302
+
+
+def test_news_preview_and_sync_follow_the_imported_day(app, small_world):
+    import json
+
+    from app.services import site_publish as sp
+
+    outlet = outlets.ensure_outlets()[0]
+
+    def make(day, headline):
+        issue = WorldSoccerIssue(outlet=outlet, publication_date=day, knowledge_cutoff=day,
+                                 status="published", headline=headline)
+        issue.articles.append(WorldSoccerArticle(headline=headline, section="Results", lead_key="same:1", prominence="lead",
+                                                body="Report", byline="Staff", article_type="report", sort_order=0))
+        db.session.add(issue)
+        db.session.commit()
+        return issue
+
+    current = make(AS_OF, "Today at the ground")
+    sp.set_setting(sp.LAST_SETTING, json.dumps({"news_signature": sp.news_signature()}))
+    future = make(AS_OF + timedelta(days=1), "Tomorrow at the ground")
+    client = app.test_client()
+    for path in ("/", "/desk", "/preview/"):
+        page = client.get(path).get_data(as_text=True)
+        assert current.headline in page and future.headline not in page
+        if path == "/preview/":
+            assert "Local preview" in page and f"/preview/story/{current.articles[0].id}/" in page
+        else:
+            assert "News in sync" in page and 'href="/preview/"' in page
+    assert client.get(f"/news/{outlet.slug}/{future.id}").status_code == 404
+    assert client.get(f"/preview/story/{future.articles[0].id}").status_code == 404
+    current.articles[0].body = "Corrected"
+    db.session.commit()
+    assert sp.news_status() == "News changes to publish"

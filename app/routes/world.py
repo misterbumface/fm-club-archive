@@ -16,6 +16,7 @@ from pathlib import Path
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, send_file, url_for
 
 from app.extensions import db
+from app.services.edition_visibility import visible
 from app.models import world as world_models
 from app.models.match_text import MatchText
 from app.models.person_bio import PersonBio
@@ -452,7 +453,7 @@ def _season_news(uid: int, name: str, season: int, data: dict) -> list[dict]:
     about = [a for a in editions.articles_about(f"club:{uid}", 60) if start <= a.issue.publication_date <= end]
     seen = {a.id for a in about}
     naming = [a for a in WorldSoccerArticle.query.join(WorldSoccerIssue).filter(
-        WorldSoccerIssue.status == "published", WorldSoccerIssue.publication_date.between(start, end),
+        WorldSoccerIssue.status == "published", visible(), WorldSoccerIssue.publication_date.between(start, end),
         (WorldSoccerArticle.headline.contains(name)) | (WorldSoccerArticle.body.contains(name)))
         .order_by(WorldSoccerIssue.publication_date.desc(), WorldSoccerArticle.sort_order).limit(SEASON_NEWS * 2) if a.id not in seen]
     rows = []
@@ -576,7 +577,7 @@ def _headlines() -> list[dict]:
     from app.services import editions
 
     found = []
-    issues = (WorldSoccerIssue.query.filter_by(status="published")
+    issues = (WorldSoccerIssue.query.filter_by(status="published").filter(visible())
               .order_by(WorldSoccerIssue.knowledge_cutoff.desc(), WorldSoccerIssue.id.desc()).limit(12).all())
     for issue in issues:
         outlet = editions.outlet_of(issue)

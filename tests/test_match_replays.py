@@ -551,3 +551,13 @@ def test_shot_positions_and_match_day_preference(small_world, tool):
                                              metres_from_goal_line=14.5, metres_off_centre=10.7)
         assert "preferred_foot" not in replay["key_chances"][0]
         assert replay["key_chances"][1]["preferred_foot"] == "right"
+
+
+def test_shot_side_uses_the_shooting_position_in_both_fields(small_world, tool):
+    _season(small_world)
+    answer = _answer(small_world)
+    answer["facts"]["shots"][0].update(left_m=-7.9, distance_m=12.7)
+    match_replays.keep_answer(answer)
+    with small_world.connect() as c:
+        shot = match_replays.notebook_facts(c, 15)["key_chances"][0]
+    assert shot["from_the"] == shot["shot_position"]["side"] == "right"

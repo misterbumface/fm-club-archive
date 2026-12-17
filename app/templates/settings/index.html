@@ -15,7 +15,7 @@
             <li class="{{ 'is-ready' if api_key_configured else 'is-missing' }}">DeepSeek</li>
             <li class="{{ 'is-ready' if openai_api_key_configured else 'is-missing' }}">OpenAI</li>
             <li class="{{ 'is-ready' if cloudflare_token_configured else 'is-missing' }}">Cloudflare</li>
-            <li class="{{ 'is-ready' if last_publish and not last_publish.error else 'is-missing' }}">Site {{ ('published ' ~ last_publish.when[:10]) if last_publish and not last_publish.error else 'not published' }}</li>
+            <li class="{{ 'is-ready' if news_status == 'News in sync' else 'is-missing' }}">{{ news_status }}</li>
         </ul>
     </header>
 
@@ -165,26 +165,29 @@
             </select>
         </form>
         <form method="post" action="{{ url_for('settings.checker_model_settings') }}" class="setting-row" id="checker">
-            <span>Fact checker <small>always a hosted model</small></span>
+            <span>Fact checker <small>Vera checks archive records. Each draft uses a paid OpenAI session when she is selected.</small></span>
             <select name="checker_model" class="auto-save">
-                <option value="" {{ 'selected' if not checker_chosen }}>Same as the papers ({{ model_label(checker_model) }})</option>
+                <option value="" {{ 'selected' if not checker_chosen }}>Automatic (hosted model)</option>
+                <option value="agent:vera-sokolov" {{ 'selected' if checker_model == 'agent:vera-sokolov' }}>Vera Sokolov · OpenAI agent</option>
                 {% for option in model_options if option.provider not in ('ollama', 'lmstudio', 'omlx') %}<option value="{{ option.value }}" {{ 'selected' if checker_chosen and checker_model == option.value }}>{{ option.label }}</option>{% endfor %}
             </select>
         </form>
         <form method="post" action="{{ url_for('settings.newsroom_settings') }}" id="newsroom">
             <div class="setting-row">
-                <span>Editor <small>a cheap model chooses each paper's stories and its lead; off: the points decide</small></span>
+                <span>Editor <small>Margot investigates leads and assigns reporters in one paid OpenAI session per cycle. Off uses points.</small></span>
                 <select name="editor_model" class="auto-save">
                     <option value="" {{ 'selected' if editor_model == '' }}>Automatic (the cheapest model with a key)</option>
+                    <option value="agent:margot-vale" {{ 'selected' if editor_model == 'agent:margot-vale' }}>Margot Vale · Assigning editor</option>
                     <option value="gpt-6-luna" {{ 'selected' if editor_model == 'gpt-6-luna' }}>GPT-6 Luna</option>
                     <option value="deepseek-flash" {{ 'selected' if editor_model == 'deepseek-flash' }}>DeepSeek V4.1 Flash</option>
                     <option value="off" {{ 'selected' if editor_model == 'off' }}>Off</option>
                 </select>
             </div>
             <div class="setting-row">
-                <span>Top stories <small>the editor's biggest stories of each cycle, written with a stronger model</small></span>
+                <span>Top stories <small>Luna uses the assigned reporter’s voice. Each draft or revision uses a paid OpenAI session.</small></span>
                 <select name="top_model" class="auto-save">
                     <option value="" {{ 'selected' if not top_model }}>None: the papers' own model</option>
+                    <option value="agent:luna" {{ 'selected' if top_model == 'agent:luna' }}>Luna · OpenAI agent</option>
                     {% for option in model_options if option.provider != 'ollama' %}<option value="{{ option.value }}" {{ 'selected' if top_model == option.value }}>{{ option.label }}</option>{% endfor %}
                 </select>
                 <label class="inline-field">how many <input type="number" name="top_count" min="0" max="10" value="{{ top_count }}" class="auto-save" style="width:4em"></label>
@@ -317,11 +320,12 @@
         </div>
         <dl class="settings-facts">
             {% if not cloudflare_token_configured %}<dt>Token</dt><dd>none: add it in Keys</dd>{% endif %}
+            <dt>World Sport</dt><dd>{{ news_status }} · <a href="{{ url_for('public.front') }}">Local preview</a></dd>
             {% if last_publish %}<dt>Last publish</dt><dd>{% if last_publish.error %}<span class="muted">{{ last_publish.when }}: {{ last_publish.error }}</span>{% else %}{{ last_publish.when }} · {{ last_publish.pages }} pages, {{ last_publish.files }} files, {{ last_publish.seconds }} s{% endif %}</dd>{% endif %}
         </dl>
         <footer class="settings-actions">
             <button type="submit" class="btn">Save</button>
-            <button type="submit" name="action" value="resume" class="btn" {{ 'disabled' if not cloudflare_token_configured }} title="Upload the export on disk as it is, without rendering again">Resume the upload</button>
+            <button type="submit" name="action" value="resume" class="btn" {{ 'disabled' if not cloudflare_token_configured }} title="Reuse the saved export if the news is unchanged">Resume the upload</button>
             <button type="submit" name="action" value="publish" class="btn btn-primary" {{ 'disabled' if not cloudflare_token_configured }}>Publish</button>
         </footer>
         </form>

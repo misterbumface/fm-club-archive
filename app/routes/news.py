@@ -7,6 +7,8 @@ from datetime import date
 
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, url_for
 
+from app.services import site_publish
+from app.services.edition_visibility import visible
 from app.extensions import db
 from app.models.outlet import Outlet
 from app.models.world_soccer_article import WorldSoccerArticle
@@ -18,7 +20,7 @@ news_bp = Blueprint("news", __name__)
 
 
 def _published(outlet: Outlet):
-    query = WorldSoccerIssue.query.filter_by(status="published")
+    query = WorldSoccerIssue.query.filter_by(status="published").filter(visible())
     if outlet.slug == "world-soccer":
         query = query.filter((WorldSoccerIssue.outlet_id == outlet.id) | WorldSoccerIssue.outlet_id.is_(None))
     else:
@@ -70,7 +72,7 @@ def _articles(issue: WorldSoccerIssue) -> list[dict]:
         earlier = 0
         if story is not None:
             earlier = (WorldSoccerArticle.query.join(WorldSoccerIssue)
-                       .filter(WorldSoccerArticle.story_thread_id == story.id, WorldSoccerIssue.status == "published",
+                       .filter(WorldSoccerArticle.story_thread_id == story.id, WorldSoccerIssue.status == "published", visible(),
                                WorldSoccerArticle.id != article.id).count())
         rows.append({"row": article, "linked_body": world_soccer.link_person_mentions(article.body, people), "links": links,
                      "picture": picture, "badge": badge, "thread": story if earlier else None})
@@ -85,9 +87,9 @@ def newsstand():
         issue = _published(outlet).first()
         if outlet.active or issue:
             stands.append({"outlet": outlet, "issue": issue, "articles": _articles(issue)[:4] if issue else []})
-    drafts = WorldSoccerIssue.query.filter_by(status="draft").count()
+    drafts = WorldSoccerIssue.query.filter_by(status="draft").filter(visible()).count()
     stands.sort(key=lambda s: (s["issue"] is None, -(s["issue"].publication_date.toordinal() if s["issue"] else 0)))
-    return render_template("news/newsstand.html", stands=stands, drafts=drafts, waiting=save_jobs.newest_waiting(),
+    return render_template("news/newsstand.html", news_status=site_publish.news_status(), stands=stands, drafts=drafts, waiting=save_jobs.newest_waiting(),
                            job=save_jobs.job())
 
 
@@ -100,10 +102,17 @@ def outlet_page(slug: str):
     return _edition_page(outlet, issues[0], back_issues=issues[1:])
 
 
+def _visible_issue(issue_id: int) -> WorldSoccerIssue:
+    issue = db.get_or_404(WorldSoccerIssue, issue_id)
+    if not visible(issue):
+        abort(404)
+    return issue
+
+
 @news_bp.get("/news/<slug>/<int:issue_id>")
 def edition(slug: str, issue_id: int):
     outlet = Outlet.query.filter_by(slug=slug).first_or_404()
-    issue = db.get_or_404(WorldSoccerIssue, issue_id)
+    issue = _visible_issue(issue_id)
     if editions.outlet_of(issue) is None or editions.outlet_of(issue).id != outlet.id:
         abort(404)
     return _edition_page(outlet, issue, back_issues=[])
@@ -117,7 +126,7 @@ def _edition_page(outlet: Outlet, issue: WorldSoccerIssue, back_issues: list[Wor
 @news_bp.get("/desk")
 def desk():
     """Editions taken back for correction, the latest published edition of each outlet, and "Make editions now"."""
-    drafts = (WorldSoccerIssue.query.filter_by(status="draft")
+    drafts = (WorldSoccerIssue.query.filter_by(status="draft").filter(visible())
               .order_by(WorldSoccerIssue.publication_date.desc(), WorldSoccerIssue.id).all())
     by_outlet = [{"issue": issue, "outlet": editions.outlet_of(issue), "articles": _articles(issue)} for issue in drafts]
     latest = []
@@ -125,12 +134,14 @@ def desk():
         issue = _published(outlet).first()
         if issue:
             latest.append({"issue": issue, "outlet": outlet, "articles": len(issue.articles)})
-    window = editions.cycle_window()
+    today = editions.imported_day()
+    window = editions.cycle_window(today) if today else None
+    start = window[0] if window else editions.manual_start(today) if today else None
     job = save_jobs.job()
     from app.services import article_pictures, picture_makers
 
-    return render_template("news/desk.html", drafts=by_outlet, latest=latest, window=window, job=job,
-                           busy=job["busy"], saves=save_jobs.list_saves()[:15], due=editions.next_cycle_due(),
+    return render_template("news/desk.html", news_status=site_publish.news_status(), drafts=by_outlet, latest=latest, window=window, job=job, today=today, start=start,
+                           busy=job["busy"], saves=save_jobs.list_saves()[:15], due=editions.next_cycle_due(today),
                            picture_maker=picture_makers.MAKERS[picture_makers.maker()],
                            competitions=article_pictures.competition_choices() if latest else [])
 
@@ -180,8 +191,11 @@ def make_editions():
     except ValueError:
         abort(400)
     try:
+        editions.check_window(editions.imported_day(), since, until)
+        if not since:
+            raise ValueError("Choose a start date.")
         save_jobs.start_editions(current_app._get_current_object(), since, until)
-    except RuntimeError as exc:
+    except (RuntimeError, ValueError) as exc:
         flash(str(exc), "error")
     else:
         flash("Making the editions: a few minutes. This page shows the progress.", "info")
@@ -190,6 +204,8 @@ def make_editions():
 
 def _draft_article(article_id: int) -> WorldSoccerArticle:
     article = db.get_or_404(WorldSoccerArticle, article_id)
+    if not visible(article.issue):
+        abort(404)
     if article.issue.status != "draft":
         abort(409)
     return article
@@ -377,7 +393,7 @@ def drop_article(article_id: int):
 
 @news_bp.post("/desk/editions/<int:issue_id>/publish")
 def publish_edition(issue_id: int):
-    issue = db.get_or_404(WorldSoccerIssue, issue_id)
+    issue = _visible_issue(issue_id)
     if not issue.articles:
         flash("An empty edition cannot be published.", "error")
         return redirect(url_for("news.desk"))
@@ -389,7 +405,7 @@ def publish_edition(issue_id: int):
 
 @news_bp.post("/desk/editions/<int:issue_id>/unpublish")
 def unpublish_edition(issue_id: int):
-    issue = db.get_or_404(WorldSoccerIssue, issue_id)
+    issue = _visible_issue(issue_id)
     editions.unpublish(issue)
     flash(f"{issue.edition_name} is back on the desk: correct it, then publish it again.", "info")
     return redirect(url_for("news.desk") + f"#issue-{issue.id}")
@@ -397,7 +413,7 @@ def unpublish_edition(issue_id: int):
 
 @news_bp.post("/desk/editions/<int:issue_id>/drop")
 def drop_edition(issue_id: int):
-    issue = db.get_or_404(WorldSoccerIssue, issue_id)
+    issue = _visible_issue(issue_id)
     if issue.status != "draft":
         abort(409)
     db.session.delete(issue)
@@ -436,7 +452,7 @@ def staff():
                       order_by=(issue.publication_date.desc(), issue.id.desc(), article.sort_order, article.id)
                   ).label("position"))
         .join(issue, article.issue_id == issue.id)
-        .where(issue.status == "published", article.writer_id.isnot(None))
+        .where(issue.status == "published", visible(), article.writer_id.isnot(None))
         .subquery()
     )
     latest = {row.writer_id: row for row in db.session.execute(db.select(ranked).where(ranked.c.position == 1))}
@@ -455,7 +471,7 @@ def writer(writer_id: int):
 
     person = db.get_or_404(Writer, writer_id)
     articles = (WorldSoccerArticle.query.join(WorldSoccerIssue).filter(WorldSoccerArticle.writer_id == person.id,
-                                                                       WorldSoccerIssue.status == "published")
+                                                                       WorldSoccerIssue.status == "published", visible())
                 .order_by(WorldSoccerIssue.publication_date.desc(), WorldSoccerArticle.sort_order).limit(60).all())
     from app.services import newsroom
     return render_template("news/writer.html", journal=newsroom.dossier(person), writer=person, articles=articles, outlet_of=editions.outlet_of)
@@ -468,7 +484,7 @@ def thread(thread_id: int):
 
     story = db.get_or_404(WorldSoccerStoryThread, thread_id)
     articles = (WorldSoccerArticle.query.join(WorldSoccerIssue).filter(WorldSoccerArticle.story_thread_id == story.id,
-                                                                       WorldSoccerIssue.status == "published")
+                                                                       WorldSoccerIssue.status == "published", visible())
                 .order_by(WorldSoccerIssue.publication_date, WorldSoccerArticle.id).all())
     subject = world_soccer.world_ref_context(story.key) if story.key else None
     return render_template("news/thread.html", story=story, articles=articles, subject=subject, outlet_of=editions.outlet_of)

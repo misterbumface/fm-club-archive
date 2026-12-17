@@ -52,7 +52,7 @@ INTERNATIONAL_BOTH = 7000  # an international between two nations this well know
 PREVIEW_BASE = 0.8
 PREVIEWS = 16
 EURO_RESULTS = 16  # results in a European round-up
-EURO_NATION_GAMES = 2  # a country's clubs' European games in the cycle before they are a story
+EURO_NATION_GAMES = 1  # one finalist can be a country’s last remaining representative
 LUCK_POINTS = 5  # points above or below expected that make a story
 
 
@@ -394,16 +394,23 @@ def round_ups(w) -> list:
     from app.services.story_leads import Lead
 
     leads = []
-    for league in current_leagues(w):
+    leagues = list(current_leagues(w))
+    # A rescheduled match or the last game of a split round can change the title race.
+    from app.services.outlets import ENGLAND, SPAIN, ITALY, FRANCE, GERMANY
+    national = {uid for uid, c in w.competitions.items() if c.get("scope") == "league" and c.get("level") == 1
+                and c.get("nation_uid") in {ENGLAND, SPAIN, ITALY, FRANCE, GERMANY}}
+    for league in leagues + sorted(national.difference(leagues)):
         comp = w.comp(league)
         start, end = _window(w, league)
-        games = w.rows("select * from fixtures where competition_uid = :c and date > :s and date <= :u and home_goals is not null "
+        games = w.rows("select * from fixtures where competition_uid = :c and date > :s and date <= :u and home_goals is not null and away_goals is not null "
                        "order by date", c=league, s=max(start, str(w.since)), u=end)
+        if not games:
+            continue
         table, place, before = _table(w, league)
         if not table:
             continue
         for day_games in matchdays(games):
-            if len(day_games) < min(MIN_ROUND_GAMES, len(table) // 2):  # a round of a small league has fewer games
+            if league not in national and len(day_games) < min(MIN_ROUND_GAMES, len(table) // 2):  # a round of a small league has fewer games
                 continue
             ranked = sorted(day_games, key=lambda f: -((w.rep(f["home_uid"]) or 0) + (w.rep(f["away_uid"]) or 0)
                                                        + 3000 * (w.followed(f["home_uid"], f["away_uid"]))
@@ -424,6 +431,20 @@ def round_ups(w) -> list:
                      "fell": [f"{w.name(t)} from {before[t]} to {place[t]}" for gain, t in sorted(moves) if gain <= -3][:4] or None,
                      "unbeaten": [w.name(r["team_uid"]) for r in table if r["played"] >= 3 and not r["lost"]] or None,
                      "without_a_win": [w.name(r["team_uid"]) for r in table if r["played"] >= 3 and not r["won"]] or None}
+            changes = []
+            if leader_before and leader != leader_before:
+                changes.append(f"{w.name(leader)} have replaced {w.name(leader_before)} at the top.")
+            zones = _zones(w, league)
+            if zones and zones["down"] and len(table) == zones["teams"] and place.keys() == before.keys():
+                line = len(table) - zones["down"]
+                for team, rank in place.items():
+                    if (rank > line) != (before[team] > line):
+                        direction = "into" if rank > line else "out of"
+                        changes.append(f"{w.name(team)} have moved {direction} the bottom {zones['down']}.")
+            if changes and last == str(games[-1]["date"])[:10]:
+                facts["table_changes"] = changes
+            if comp.get("nation_uid"):
+                facts["domestic_beat"] = f"nation:{comp['nation_uid']}"
             score = w.weight(league) * 10 * ROUND_SIZE
             leads.append(Lead("league_round", f"{comp['name']}, match day of {first}: {_result_line(w, ranked[0]).split(': ', 1)[1]}",
                               date.fromisoformat(last), score, {k: v for k, v in facts.items() if v is not None},
@@ -807,6 +828,9 @@ def previews(w) -> list:
         if (date.fromisoformat(str(f["date"])[:10]) - w.until).days > NEAR_DAYS:
             size *= FAR_GAME  # the next cycle previews it closer to the day
         facts.update(drama)
+        if league in continental and region_of(_comp_name(w, league)) == "Europe" and (
+                date.fromisoformat(str(f["date"])[:10]) - w.until).days <= NEAR_DAYS:
+            facts["european_weight"] = w.weight(league)
         if knockout and knockout["round"].split(", ")[1] not in SOLO_ROUNDS:  # the round's ties in one piece (knockout_round_preview)
             near = (date.fromisoformat(str(f["date"])[:10]) - w.until).days <= NEAR_DAYS  # later ties: the next edition's piece
             if near and not w.followed(home, away):  # the followed club's tie has its own club preview too
@@ -818,7 +842,19 @@ def previews(w) -> list:
                           w.until, w.weight(league) * 10 * size, {k: v for k, v in facts.items() if v is not None},
                           [f"match:{f['date']}:{home}:{away}", f"club:{home}", f"club:{away}"],
                           w.beats_for(home, away, competition_uid=league)))
-    leads = sorted(leads, key=lambda lead: -lead.score)[:PREVIEWS]
+    ranked = sorted(leads, key=lambda lead: -lead.score)
+    leads = ranked[:PREVIEWS]
+    # The global preview cap must not screen out a country's highest-prestige tie.
+    best = {}
+    for lead in ranked:
+        weight = lead.facts.get("european_weight")
+        if weight:
+            for beat in lead.beats:
+                if beat.startswith("nation:") and (beat not in best or weight > best[beat].facts["european_weight"]):
+                    best[beat] = lead
+    for lead in best.values():
+        if lead not in leads:
+            leads.append(lead)
     for lead in leads:  # the expected elevens, from the team sheets
         _, day, home, away = lead.refs[0].split(":")
         elevens = {}
@@ -893,7 +929,7 @@ def _european_games(w) -> list[dict]:
     """The cycle's played games of the continental competitions, read once."""
     if getattr(w, "_euro_games", None) is None:
         marks = ",".join(str(u) for u in _continental(w)) or "0"
-        w._euro_games = w.rows(f"select * from fixtures where competition_uid in ({marks}) and home_goals is not null "
+        w._euro_games = w.rows(f"select * from fixtures where competition_uid in ({marks}) and home_goals is not null and away_goals is not null "
                                f"and date > :s and date <= :u order by date", s=str(w.since), u=str(w.until))
     return w._euro_games
 
@@ -1075,23 +1111,55 @@ def knockout_reports(w) -> list:
     return leads
 
 
+def cup_rounds(w) -> list:
+    """One national results story per senior cup round, including single-game finals."""
+    from app.services.story_leads import Lead, occasion, YOUTH_NAMES
+    grouped = defaultdict(list)
+    for game in w.rows("select f.* from fixtures f join competitions c on c.fm_uid=f.competition_uid "
+                       "where c.scope='cup' and f.date>:s and f.date<=:u and f.home_goals is not null "
+                       "and f.away_goals is not null order by f.date, f.id", s=str(w.since), u=str(w.until)):
+        uid = game["competition_uid"]
+        comp = w.comp(uid)
+        name = comp.get("name") or ""
+        if comp.get("nation_uid") and not YOUTH_NAMES.search(name) and not name.startswith("UEFA "):
+            if w.weight(uid) >= 3.35:
+                grouped[uid].append(game)
+    leads = []
+    for uid, games in grouped.items():
+        comp = w.comp(uid)
+        beat = f"nation:{comp['nation_uid']}"
+        for group in matchdays(games):
+            group.sort(key=lambda f: (w.rep(f["home_uid"]) or 0) + (w.rep(f["away_uid"]) or 0), reverse=True)
+            day = max(str(f["date"])[:10] for f in group)
+            facts = dict(competition=comp["name"], domestic_beat=beat, results=[_result_line(w, f) for f in group])
+            refs = [f"competition:{uid}"] + [f"match:{f['date']}:{f['home_uid']}:{f['away_uid']}" for f in group]
+            leads.append(Lead("cup_round", f"{comp['name']} · {facts['results'][0]}", date.fromisoformat(day),
+                              w.weight(uid) * 10 * occasion(comp), facts, refs, {beat}, slug=f"{uid}:{day}"))
+    return leads
+
+
 def european_nights(w) -> list:
     """Each covered country's clubs in Europe in the cycle: their results in every continental competition and their places
     in the groups, for that country's paper."""
     from app.services.story_leads import Lead
 
-    nations = {w.comp(league).get("nation_uid") for league in current_leagues(w)} - {None}
+    from app.services.story_leads import occasion
+    nations = {c.get("nation_uid") for c in w.competitions.values() if c.get("scope") == "league"} - {None}
     by_nation: dict[int, list[tuple[dict, int]]] = defaultdict(list)
     for f in _european_games(w):
         for team in (f["home_uid"], f["away_uid"]):
-            nation = w.team(team).get("league_nation_uid") or w.team(team).get("club_nation_uid")
+            nation = w.team(team).get("league_nation_uid") or w.team(team).get("club_nation_uid") or w.team(team).get("nation_uid")
             if nation in nations:
                 by_nation[nation].append((f, team))
     leads = []
     for nation, games in by_nation.items():
         if len(games) < EURO_NATION_GAMES:
             continue
-        games.sort(key=lambda g: (-w.weight(g[0]["competition_uid"]), -(w.rep(g[1]) or 0)))
+        def prestige(game):
+            fixture, team = game
+            uid = fixture["competition_uid"]
+            return w.weight(uid) * occasion(w.comp(uid)), w.rep(team) or 0
+        games.sort(key=prestige, reverse=True)
         clubs = {team for _, team in games}
         won = sum(q.result_for(f, team)[2] == "W" for f, team in games)
         drawn = sum(q.result_for(f, team)[2] == "D" for f, team in games)
@@ -1110,8 +1178,11 @@ def european_nights(w) -> list:
                 groups.append(f"{_comp_name(w, uid)}, {line}")
         if groups:
             facts["groups_now"] = groups
-        weight = max(w.weight(f["competition_uid"]) for f, _ in games)
-        biggest = max((f for f, _ in games), key=lambda f: w.weight(f["competition_uid"]))
+        weight = prestige(games[0])[0]
+        biggest = games[0][0]
+        facts["priority_competition"] = _comp_name(w, biggest["competition_uid"])
+        facts["fixtures"] = list(dict.fromkeys(str(f["id"]) for f, _ in games))
+        facts["competition_ids"] = list(dict.fromkeys(f["competition_uid"] for f, _ in games))
         facts["region"] = region_of(_comp_name(w, biggest["competition_uid"]))
         beats = {f"nation:{nation}"} | ({"home"} if any(w.followed(team) for team in clubs) else set())
         where = "Europe" if facts["region"] == "Europe" else "continental competition"
@@ -1578,7 +1649,7 @@ def transfer_market(w) -> list:
         else:  # one country's clubs after him: the best SAME_MARKET such stories a cycle, so one market does not fill the papers
             one_market.setdefault(markets.pop(), []).append(lead)
     for market, found in one_market.items():
-        leads.extend(sorted(found, key=lambda l: -l.score)[:SHOPPING_STORIES if market == "shopping" else SAME_MARKET])
+        leads.extend(sorted(found, key=lambda lead: -lead.score)[:SHOPPING_STORIES if market == "shopping" else SAME_MARKET])
     for b in w.rows("select o.id, o.team_uid bidder_uid, o.person_uid, coalesce(o.fee_guaranteed, o.fee) fee, o.fee_max, o.status, "
                     "o.offered_on, o.completes_on, o.status_changed_on, p.name, "
                     "p.team_uid owner_uid, t.name bidder from transfer_offers o join people p on p.fm_uid = o.person_uid "
@@ -2265,6 +2336,6 @@ def tired_legs(w) -> list:
     return sorted(leads, key=lambda lead: -lead.score)[:6]
 
 
-FINDERS = (round_ups, knockout_reports, finishing, tired_legs, derbies, runs, expectations, check_ins, form_players, stat_watch, injury_blows, previews, promised_reports, expected_points,
+FINDERS = (round_ups, cup_rounds, knockout_reports, finishing, tired_legs, derbies, runs, expectations, check_ins, form_players, stat_watch, injury_blows, previews, promised_reports, expected_points,
            continental_rounds, european_nights, international_rounds, national_teams, transfer_market, tournament_leads.tournament_coverage,
            followed_games, scouting_follow_ups, kings_wages, contracts_running_down, managers_out, features.travel_log, features.interviews, wars_of_words, under_pressure, vacancies, transfer_rumours)

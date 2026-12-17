@@ -17,12 +17,13 @@ import random
 from time import monotonic
 from collections import Counter
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
 from flask import current_app
 
+from app.services.edition_visibility import visible
 from app.services.editorial_evidence import fixture_ref, topical
 from app.extensions import db
 from app.models import world as world_models
@@ -34,7 +35,7 @@ from app.models.world_soccer_thread import WorldSoccerStoryThread
 from app.services import features, article_writer, outlets as outlet_service, story_leads, world_queries as q
 from app.services.story_leads import Lead
 from app.services.story_writer import StoryError
-from app.services import match_replays, news_editor, pundits, story_highlights
+from app.services import match_replays, national_press, news_editor, pundits, story_highlights
 from app.services.tournament_leads import is_tournament_beat, tier
 from app.services.world_soccer import world_ref_context
 
@@ -54,7 +55,7 @@ SECTIONS = {"supporter_view": "Columns", "title": "Champions", "title_clinched":
             "award": "Awards", "goal_award": "Awards", "milestone": "Records", "club_record": "Records", "career_end": "Farewells", "pundit_column": "Columns", "inquest": "The inquest", "pundit_joins": "Columns", "pundit_leaves": "Columns",
             "legend": "Legends", "all_time": "Legends", "anniversary": "On this day", "legend_profile": "Legends",
             "dynasty": "Dynasties", "great_final": "Great finals", "appointment": "Appointments",
-            "where_now": "Where are they now", "league_round": "The round", "misfiring": "Numbers", "clinical": "Numbers", "tired_legs": "Form", "run": "Form", "derby": "Derbies", "preview": "Coming up",
+            "where_now": "Where are they now", "league_round": "The round", "cup_round": "The round", "misfiring": "Numbers", "clinical": "Numbers", "tired_legs": "Form", "run": "Form", "derby": "Derbies", "preview": "Coming up",
             "injury_blow": "Injuries", "underperformer": "Form", "overperformer": "Form", "expectations": "Form", "check_in": "Check-in",
             "stat_watch": "Numbers", "performance": "Results", "sending_off": "Results", "smash_and_grab": "Results",
             "system_change": "Tactics", "position_change": "Tactics", "partnership": "Tactics", "tactical_trend": "Tactics",
@@ -109,7 +110,7 @@ def earlier_coverage(lead: Lead, before: date, leave_out: int | None = None) -> 
         return []
     rows = (WorldSoccerArticle.query.join(WorldSoccerIssue)
             .filter(WorldSoccerArticle.id.in_(ids), WorldSoccerIssue.knowledge_cutoff < before,
-                    WorldSoccerIssue.status == "published", WorldSoccerIssue.publication_date <= before)
+                    WorldSoccerIssue.status == "published", visible(), WorldSoccerIssue.publication_date <= before)
             .order_by(WorldSoccerIssue.publication_date.desc(), WorldSoccerArticle.id.desc()).limit(EARLIER_COVERAGE).all())
     found = []
     for article in rows:
@@ -183,6 +184,28 @@ class CycleResult:
     illustrated: int = 0
 
 
+def imported_day() -> date | None:
+    with db.engines[world_models.BIND].connect() as connection:
+        return q.game_date(connection)
+
+
+def check_window(today: date | None, since: date | None, until: date | None) -> None:
+    """Check manual requests before queuing work and again before story discovery."""
+    if today is None:
+        raise ValueError("Import a save before making editions.")
+    if until is None or until > today or (since and since > today):
+        raise ValueError(f"Choose dates up to the latest imported game date, {today:%-d %B %Y}.")
+    if since and since >= until:
+        raise ValueError("Choose a start date before the end date.")
+
+
+def manual_start(until: date) -> date:
+    """Use the last distinct cutoff even when the most recent window is already published."""
+    previous = (db.session.query(db.func.max(WorldSoccerIssue.knowledge_cutoff))
+                .filter(WorldSoccerIssue.knowledge_cutoff < until).scalar())
+    return previous or until - timedelta(days=CYCLE_DAYS)
+
+
 def cycle_window(until: date | None = None, min_days: int = 0) -> tuple[date, date] | None:
     """(since, until] of the next cycle; None when the world has no game date, nothing is new, or
     less than ``min_days`` of game time has passed since the last editions."""
@@ -201,7 +224,11 @@ def cycle_window(until: date | None = None, min_days: int = 0) -> tuple[date, da
 
 def next_cycle_due(until: date | None = None) -> date | None:
     """The game date from which an import makes the next editions (None before the first ones)."""
-    last = db.session.query(db.func.max(WorldSoccerIssue.knowledge_cutoff)).scalar()
+    until = until or imported_day()
+    if until is None:
+        return None
+    last = (db.session.query(db.func.max(WorldSoccerIssue.knowledge_cutoff))
+            .filter(WorldSoccerIssue.knowledge_cutoff <= until).scalar())
     return last + timedelta(days=TOURNAMENT_CYCLE_DAYS if tournament_near(last) else CYCLE_DAYS) if last else None
 
 
@@ -400,9 +427,19 @@ def plan_editions(leads: list[Lead], outlets: list[Outlet], printed: dict[int, s
     """Each active outlet's articles: its leads, best first for it, within the limits per kind, with their prominence. The
     paper's size follows the days the cycle covers (edition_size). A lead whose kind or tag was printed within its cooldown
     (COOLDOWN_DAYS, ``last_printed`` as of ``until``) waits."""
+    from app.services import ai_settings
+    pool_size = news_editor.EXTENDED_POOL if ai_settings.get_editor_model() == ai_settings.MARGOT else news_editor.POOL
     plans = []
     in_season = any(lead.kind == "league_round" for lead in leads)
     leads = [lead for lead in leads if not cooling(lead, last_printed, until) and not _told(lead, stories, until)]
+    # Reserve before World Soccer or Transfer Wire can take a national desk’s story.
+    reserved = {}
+    for paper in outlets:
+        if paper.active and news_paper(paper):
+            pool = [lead for lead in leads if lead.outlet_id in (None, paper.id)
+                    and lead.key not in printed.get(paper.id, set()) and outlet_service.outlets_for(lead, [paper])]
+            reserved[paper.id] = national_press.required(paper, pool)
+    protected = set().union(*reserved.values())
     taken: set[str] = set()  # a story goes to one paper a cycle: the club's own paper chooses first (it carries every game)
     for outlet in sorted(outlets, key=lambda o: "home" not in o.beats):
         if not outlet.active:
@@ -411,9 +448,11 @@ def plan_editions(leads: list[Lead], outlets: list[Outlet], printed: dict[int, s
         season_rules = in_season and news_paper(outlet)
         printed_games = {(game, _story_class(key.split(":")[0])) for key in printed.get(outlet.id, set()) if (game := _match_of_key(key))}
         special = any(is_tournament_beat(beat) for beat in outlet.beats)  # a tournament's paper prints its stories whoever else prints them
+        required = reserved.get(outlet.id, set())
         candidates = sorted((lead for lead in leads if outlet_service.outlets_for(lead, [outlet]) and lead.outlet_id in (None, outlet.id)
                              and lead.key not in printed.get(outlet.id, set()) and not _printed_already(lead, printed_games)
-                             and (special or lead.key not in taken or lead.outlet_id is not None)),
+                             and (lead.key in required or (lead.key not in protected and
+                                  (special or lead.key not in taken or lead.outlet_id is not None)))),
                             key=lambda lead: -outlet_score(lead, outlet, in_season))
         one_kind = len({lead.kind for lead in candidates}) == 1
         limits = {**KIND_LIMITS, **IN_SEASON_LIMITS} if season_rules else KIND_LIMITS
@@ -441,6 +480,21 @@ def plan_editions(leads: list[Lead], outlets: list[Outlet], printed: dict[int, s
             if per_kind[kind] == 0 and (column := next((c for c in candidates if c.kind == kind), None)):
                 chosen.append(column)
                 per_kind[kind] += 1
+        if required:
+            # Protect existing club assignments and columns. Keep one discretionary
+            # slot on crowded days, allowing the minimum necessary overflow.
+            required = required & {lead.key for lead in candidates}
+            fixed = required | {lead.key for lead in chosen if lead.kind in COLUMN_KINDS or
+                                ("home" in outlet.beats and lead.kind in HOME_MINIMUM)}
+            fixed_items = [lead for lead in candidates if lead.key in fixed]
+            free = [lead for lead in chosen if lead.key not in fixed and not _same_game(lead, fixed_items)]
+            if not free:
+                free = [lead for lead in candidates if lead.key not in fixed and not _same_game(lead, fixed_items)][:1]
+            if season_rules:
+                free.sort(key=lambda lead: lead.kind not in IN_SEASON_MINIMUM)
+            slots = max(1, room + sum(lead.kind in COLUMN_KINDS for lead in chosen) - len(fixed))
+            keys = fixed | {lead.key for lead in free[:slots]}
+            chosen = [lead for lead in candidates if lead.key in keys]
         if not chosen:
             continue
         if not special:
@@ -456,7 +510,9 @@ def plan_editions(leads: list[Lead], outlets: list[Outlet], printed: dict[int, s
         for index, lead in enumerate(chosen[1:]):  # a column is always the long column (27 Oct 2026: Sutton had no meat)
             items.append((lead, LONG_KINDS.get(lead.kind) or rest or ("standard" if index < STANDARD_ARTICLES else "brief")))
         must = {lead.key for lead in chosen if lead.kind in COLUMN_KINDS or ("home" in outlet.beats and lead.kind in HOME_MINIMUM)}
-        plans.append(_staffed(Plan(outlet, items, candidates=candidates[:news_editor.POOL], must=must)))
+        must.update(required)
+        pitches = candidates[:pool_size] + [lead for lead in candidates[pool_size:] if lead.key in must]
+        plans.append(_staffed(Plan(outlet, items, candidates=pitches, must=must)))
     return sorted(plans, key=lambda plan: outlets.index(plan.outlet))
 
 
@@ -467,6 +523,7 @@ def edited(plans: list[Plan], progress: Callable[[str], None] = log.info, ask=No
     chosen, top = news_editor.review(plans, {p.outlet.id: p.candidates for p in plans}, {p.outlet.id: p.must for p in plans},
                                      ask or None, progress)
     result = []
+    assigned_top = set()
     for plan, items in zip(plans, chosen):
         if not items:
             continue
@@ -483,8 +540,11 @@ def edited(plans: list[Plan], progress: Callable[[str], None] = log.info, ask=No
                 sized.append((lead, "brief"))
             else:
                 sized.append((lead, LONG_KINDS.get(lead.kind) or rest or "standard"))
-        result.append(_staffed(Plan(plan.outlet, sized, candidates=plan.candidates, must=plan.must,
-                                    top={lead.key for lead, _ in items} & top)))
+        # A tournament and a national paper can share a lead. Commission it only once.
+        picks = {lead.key for lead, size in items if size == "full"} & top - assigned_top
+        picks.intersection_update(lead.key for lead, _ in sized)
+        assigned_top.update(picks)
+        result.append(_staffed(Plan(plan.outlet, sized, candidates=plan.candidates, must=plan.must, top=picks)))
     return result
 
 
@@ -521,6 +581,8 @@ def _story_class(kind: str) -> str:
 
 
 def _printed_already(lead: Lead, printed_games: set[tuple[str, str]]) -> bool:
+    if lead.kind in national_press.ROUNDUPS:
+        return False
     match = next((r for r in lead.refs if r.startswith("match:")), None)
     return match is not None and (match, _story_class(lead.kind)) in printed_games
 
@@ -537,7 +599,8 @@ def _match_of_key(key: str) -> str | None:
 def _same_game(lead: Lead, chosen: list[Lead]) -> bool:
     """Whether a story of this game (a preview, a report) is already among the chosen."""
     match = next((r for r in lead.refs if r.startswith("match:")), None)
-    return match is not None and any(match in c.refs for c in chosen)
+    return lead.kind not in national_press.ROUNDUPS and match is not None and any(
+        c.kind not in national_press.ROUNDUPS and match in c.refs for c in chosen)
 
 
 COLUMNISTS = {"travel_log": features.COLUMNIST}  # a column keeps its one writer, whatever the paper's staff
@@ -577,6 +640,10 @@ def make_editions(since: date | None = None, until: date | None = None, progress
     """Find the cycle's leads, write every outlet's articles and save one edition per outlet, published
     unless ``publish`` is false. After an import ``min_days`` is CYCLE_DAYS: a few days of game time
     are not worth a new edition of every paper."""
+    if since is not None or until is not None:
+        today = imported_day()
+        until = until or today
+        check_window(today, since, until)
     if since is None:
         window = cycle_window(until, min_days)
         if window is None:
@@ -585,10 +652,59 @@ def make_editions(since: date | None = None, until: date | None = None, progress
                      else "Nothing new since the last editions.")
             return None
         since, until = window
-    if until is None:
-        with db.engines[world_models.BIND].connect() as connection:
-            until = q.game_date(connection)
+    plans, jobs, lead_count = prepare_cycle(since, until, progress)
+    result = CycleResult(since, until, leads=lead_count)
+    replay_picks = {}
+    drafts = _write_all(jobs, until, progress)
+    for plan in plans:
+        issue = WorldSoccerIssue(outlet_id=plan.outlet.id, edition_name=plan.outlet.name, publication_date=until,
+                                 knowledge_cutoff=until, status="published" if publish else "draft",
+                                 published_at=datetime.now() if publish else None)
+        db.session.add(issue)
+        order = 0
+        for lead, prominence in plan.items:
+            draft = drafts.get((plan.outlet.id, lead.key))
+            if (isinstance(draft, str) and lead.key in plan.must
+                    and any(b.startswith("nation:") for b in plan.outlet.beats)):
+                bulletin = national_press.bulletin(lead, plan.outlet)
+                if bulletin:
+                    progress(f"{plan.outlet.name} filed a desk bulletin for {lead.headline[:90]}")
+                    draft = bulletin
+            if isinstance(draft, str):
+                result.refused.append(f"{plan.outlet.name}: {lead.headline} ({draft})")
+                continue
+            if lead.kind == "league_round" and lead.facts.get("table_changes"):
+                draft = {**draft, "body": draft["body"] + "\n\nTable watch · " + " ".join(lead.facts["table_changes"])}
+            order += 1
+            article = _add_article(issue, lead, prominence, draft, order)
+            if article.lead.get("replay_ref"):
+                replay_picks[article.lead["replay_ref"]] = None
+            pundits.record(lead, draft["headline"], until)
+            result.written += 1
+        if order:
+            lead_article = min(issue.articles, key=lambda a: a.sort_order)
+            issue.headline, issue.standfirst = lead_article.headline, lead_article.standfirst
+            db.session.flush()
+            result.editions.append(issue.id)
+        else:
+            db.session.expunge(issue)
+    db.session.commit()
+    if replay_picks:
+        story_highlights.prepare(list(replay_picks))
+    if illustrate and not current_app.testing:  # tests never call Draw Things
+        from app.services import article_pictures
+
+        fronts = [min(db.session.get(WorldSoccerIssue, issue_id).articles, key=lambda a: a.sort_order) for issue_id in result.editions]
+        result.illustrated = article_pictures.illustrate_front_pages(fronts, progress)
+    progress(f"Done: {len(result.editions)} {'published' if publish else 'draft'} editions, {result.written} articles"
+             + (f", {len(result.refused)} refused" if result.refused else ""))
+    return result
+
+
+def prepare_cycle(since: date, until: date, progress=log.info, *, prepare_media=True):
+    """Plan all outlets together. An isolated desk trial can skip replay and highlight work."""
     from app.services import newsroom
+    check_window(imported_day(), since, until)
     newsroom.catch_up()
     progress(f"Finding the stories from {since} to {until}")
     with db.engines[world_models.BIND].connect() as connection:
@@ -618,66 +734,37 @@ def make_editions(since: date | None = None, until: date | None = None, progress
                           last_printed=last_printed_tags(until), until=until, stories=printed_stories(until))
     progress("Selecting stories for each paper")
     started = monotonic()
-    story_highlights.pipeline("before_press")
-    plans = edited(plans, progress)
+    if prepare_media:
+        story_highlights.pipeline("before_press")
+    from app.services import ai_settings, margot
+    meeting = margot.Meeting(plans, until, progress) if ai_settings.get_editor_model() == ai_settings.MARGOT else None
+    plans = edited(plans, progress, ask=meeting)
     try:
-        newsroom.commission(plans, until)
+        if meeting:
+            newsroom.commission(plans, until, meeting.assignments)
+        else:
+            newsroom.commission(plans, until)
     except Exception:
         db.session.rollback()
         log.exception("Using the original staff rotation for unassigned stories")
-    try:
-        from app.services import idle_research
-        idle_research.attach(plans, until)
-    except Exception:
-        db.session.rollback()
-        log.exception("Writing without background research")
+    # Fixed columnists and fallback rotations also keep the commissioning question.
+    if meeting:
+        for plan in plans:
+            for i, (lead, _) in enumerate(plan.items):
+                _, question = meeting.assignments.get((plan.outlet.slug, lead.key), (None, ""))
+                if question and plan.writers[i]:
+                    plan.writers[i] = {**plan.writers[i], "angle": question}
     log.info("Story selection completed in %.1fs", monotonic() - started)
     # FM's own replays of the chosen stories' matches, for the notebooks (one shared deadline; none without the tool)
     selected = [lead for plan in plans for lead, _ in plan.items]
-    match_replays.prepare(selected, until, progress, since=since, candidates=leads)
-    replay_picks = {}
-    result = CycleResult(since, until, leads=len(leads))
+    if prepare_media:
+        match_replays.prepare(selected, until, progress, since=since, candidates=leads)
     # a writer cross-references only stories the papers print this cycle ("today's look at the dynasty" that no paper ran)
     printed_now = list({lead.key: lead for plan in plans for lead, _ in plan.items}.values())
     jobs = [(plan.outlet, lead, prominence, plan.writers[i], plan.forms[i], earlier_coverage(lead, until),
              related_stories(lead, printed_now), lead.key in plan.top) for plan in plans for i, (lead, prominence) in enumerate(plan.items)]
     progress(f"{len(leads)} leads; writing {len(jobs)} articles for {len(plans)} outlets")
-    drafts = _write_all(jobs, until, progress)
-    for plan in plans:
-        issue = WorldSoccerIssue(outlet_id=plan.outlet.id, edition_name=plan.outlet.name, publication_date=until,
-                                 knowledge_cutoff=until, status="published" if publish else "draft",
-                                 published_at=datetime.now() if publish else None)
-        db.session.add(issue)
-        order = 0
-        for lead, prominence in plan.items:
-            draft = drafts.get((plan.outlet.id, lead.key))
-            if isinstance(draft, str):
-                result.refused.append(f"{plan.outlet.name}: {lead.headline} ({draft})")
-                continue
-            order += 1
-            article = _add_article(issue, lead, prominence, draft, order)
-            if article.lead.get("replay_ref"):
-                replay_picks[article.lead["replay_ref"]] = None
-            pundits.record(lead, draft["headline"], until)
-            result.written += 1
-        if order:
-            lead_article = min(issue.articles, key=lambda a: a.sort_order)
-            issue.headline, issue.standfirst = lead_article.headline, lead_article.standfirst
-            db.session.flush()
-            result.editions.append(issue.id)
-        else:
-            db.session.expunge(issue)
-    db.session.commit()
-    if replay_picks:
-        story_highlights.prepare(list(replay_picks))
-    if illustrate and not current_app.testing:  # tests never call Draw Things
-        from app.services import article_pictures
-
-        fronts = [min(db.session.get(WorldSoccerIssue, issue_id).articles, key=lambda a: a.sort_order) for issue_id in result.editions]
-        result.illustrated = article_pictures.illustrate_front_pages(fronts, progress)
-    progress(f"Done: {len(result.editions)} {'published' if publish else 'draft'} editions, {result.written} articles"
-             + (f", {len(result.refused)} refused" if result.refused else ""))
-    return result
+    return plans, jobs, len(leads)
 
 
 def _write_all(jobs: list[tuple[Outlet, Lead, str, dict, dict, list, list, bool]], published: date,
@@ -705,9 +792,13 @@ def _write_all(jobs: list[tuple[Outlet, Lead, str, dict, dict, list, list, bool]
                 db.session.remove()
 
     with ThreadPoolExecutor(max_workers=WRITERS) as pool:
-        for number, (key, draft) in enumerate(pool.map(write, jobs), 1):
+        futures = {pool.submit(write, job): job for job in jobs}
+        for number, future in enumerate(as_completed(futures), 1):
+            key, draft = future.result()
             done[key] = draft
-            progress(f"Written {number} of {len(jobs)}")
+            paper, lead = futures[future][:2]
+            status = "Draft unavailable" if isinstance(draft, str) else "Filed"
+            progress(f"Processed {number} of {len(jobs)} · {paper.name} · {status} · {lead.headline[:90]}")
     return done
 
 
@@ -728,6 +819,8 @@ def _add_article(issue: WorldSoccerIssue, lead: Lead, prominence: str, draft: di
                                  headline=draft["headline"][:300], standfirst=draft["standfirst"] or None, body=draft["body"],
                                  byline=draft["byline"], prominence=ISSUE_PROMINENCE[prominence], sort_order=order,
                                  lead_key=lead.key, lead=article_writer.lead_to_dict(lead)
+                                 | ({"marquee": True} if draft.get("marquee") else {})
+                                 | ({"editor_question": draft["editor_question"]} if draft.get("editor_question") else {})
                                  | ({"research_key": draft["research_key"]} if draft.get("research_key") else {})
                                  | ({"recalled_headline": recalled["headline"]} if recalled else {})
                                  | {"replay_ref": lead.replay_ref if prominence != "brief" and "preview" not in lead.kind else None}
@@ -785,9 +878,11 @@ def rewrite_article(article: WorldSoccerArticle) -> WorldSoccerArticle:
     prominence = LONG_KINDS.get(lead.kind) or {value: key for key, value in ISSUE_PROMINENCE.items()
                                                if key not in ("column", "matchday")}.get(article.prominence, "standard")
     writer = COLUMNISTS.get(lead.kind) or (article.writer.as_dict() if article.writer else None)  # a column keeps its columnist
+    if writer and article.lead.get("editor_question"):
+        writer = {**writer, "angle": article.lead["editor_question"]}
     earlier = earlier_coverage(lead, article.issue.knowledge_cutoff, leave_out=article.id)
     draft = article_writer.write_article(article.issue.outlet, lead, article.issue.knowledge_cutoff, prominence, writer,
-                                         earlier=earlier)
+                                         earlier=earlier, top=bool(article.lead.get("marquee")))
     article.headline, article.standfirst, article.body = draft["headline"][:300], draft["standfirst"] or None, draft["body"]
     article.model, article.byline, article.writer_id = draft["model"], draft["byline"], draft.get("writer_id")
     if lead.kind in LONG_KINDS:  # a column printed "In brief" comes back as a column (23 Nov 2026)
@@ -866,5 +961,5 @@ def outlet_of(issue: WorldSoccerIssue) -> Outlet | None:
 def articles_about(world_ref: str, limit: int = 12) -> list[WorldSoccerArticle]:
     """Published articles linked to one person, club or competition, newest first."""
     return (WorldSoccerArticle.query.join(WorldSoccerIssue).join(WorldSoccerEntityLink)
-            .filter(WorldSoccerEntityLink.world_ref == world_ref, WorldSoccerIssue.status == "published")
+            .filter(WorldSoccerEntityLink.world_ref == world_ref, WorldSoccerIssue.status == "published", visible())
             .order_by(WorldSoccerIssue.publication_date.desc(), WorldSoccerArticle.sort_order).limit(limit).all())

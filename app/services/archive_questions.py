@@ -8,14 +8,12 @@ reporting cutoff, goes into the notebook, and so counts for the fact check: a nu
 
 from __future__ import annotations
 
-import json
 import re
 from datetime import date, timedelta
 
-from app.services import dated_stats, world_queries as q
+from app.services import dated_stats, writer_answers, world_queries as q
 
 MAX_QUESTIONS = 6  # per article: the cost is one more round trip each
-ANSWER_CHARS = 3500  # an answer is cut to this, so a wide question does not flood the conversation
 SQL_ROWS = 30
 
 SQL_GUIDE = (
@@ -42,6 +40,10 @@ SQL_GUIDE = (
 )
 
 TOOLS = [
+    {"type": "function", "function": {
+        "name": "read",
+        "description": "Retrieve the original evidence from an earlier preview using its detail_document.",
+        "parameters": {"type": "object", "properties": {"document": {"type": "string"}}, "required": ["document"]}}},
     {"type": "function", "function": {
         "name": "league_table",
         "description": "A league's table on the reporting cutoff (or an earlier date): place, club, played, won, drawn, lost, goal difference, points.",
@@ -86,6 +88,7 @@ TOOLS = [
 ]
 
 PROMPT_NOTE = (
+    " A preview is partial. Call read with its detail_document as document for full evidence."
     " Before you write, you can ask the archive questions with the tools. Look at what your piece will say: a club's place "
     "in its table or the points between clubs, a run of results, past meetings, a club's past, a player's numbers. When the "
     "notebook does not give it, ask for it instead of writing it from memory or leaving it vague; a reader of a club story "
@@ -102,6 +105,7 @@ class Archive:
     def __init__(self, connection, until: date) -> None:
         from app.services.story_leads import _World, followed_clubs
 
+        self.answers = writer_answers.WriterAnswers()
         self.c = connection
         self.until = until
         self.w = _World(connection, until - timedelta(days=14), until, followed_clubs())
@@ -143,14 +147,15 @@ class Archive:
 
     # -- the questions ----------------------------------------------------------------------------------------------------
     def answer(self, name: str, arguments: dict) -> str:
+        if name == "read":
+            return writer_answers.encode(self.answers.ask(name, arguments, lambda: {"error": "Use a detail_document."}))
         try:
             result = getattr(self, f"_{name}")(**arguments) if name in {t["function"]["name"] for t in TOOLS} else {"error": f"no question {name}"}
         except TypeError as exc:
             result = {"error": f"the question's arguments were wrong: {exc}"}
         except Exception as exc:  # noqa: BLE001 - the writer is told and writes without it
             result = {"error": str(exc)[:300]}
-        text = json.dumps(result, ensure_ascii=False, default=str)
-        return text if len(text) <= ANSWER_CHARS else text[:ANSWER_CHARS] + " ... (cut)"
+        return writer_answers.encode(self.answers.preview(result, name))
 
     def _league_table(self, competition: str, on_date: str | None = None) -> dict:
         from app.services.story_leads_now import _window

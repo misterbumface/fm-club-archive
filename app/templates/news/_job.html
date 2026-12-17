@@ -18,6 +18,7 @@ document.addEventListener("DOMContentLoaded", () => {
   };
   const lock = (locked) => document.querySelectorAll("form.job-form button").forEach((b) => { b.disabled = locked; });
   document.querySelectorAll("form.job-form").forEach((form) => form.addEventListener("submit", (event) => {
+    if (event.submitter?.formMethod === "get") return;
     if (form.dataset.sent) { event.preventDefault(); return; }
     form.dataset.sent = "yes";
     const button = event.submitter || form.querySelector("button");

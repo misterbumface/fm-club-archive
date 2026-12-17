@@ -1,5 +1,7 @@
 # Newsroom, supporters and research
 
+For the installed model choices, lookup limits, revision process and reference run, see the [December release](release-2026-12-17.md#reporting-and-the-assigning-desk). For the edition window, preview and live status, see [World Sport](world-sport.md). Private conference trials below describe earlier experiments.
+
 Open **Staff** from the Newsstand or Desk. Choose a byline to see its journal and published work. Staff changes and assignments run automatically. The newspaper editor still decides which stories make the paper.
 
 ## Three different kinds of memory
@@ -48,7 +50,7 @@ Every generated edition, brief, column, desk sample and AI rewrite uses [the sha
 
 Opinions, predictions, metaphors, perceived mood and tactical pressure need no proof. A writer may describe a win as a reprieve even during a long unbeaten run. The [fact checker](../app/services/fact_check.py) can still challenge an unsupported report of a specific act, such as a board issuing an ultimatum. The same filters apply to the model’s claims in both live copy and retrospective review.
 
-Both drafts go through review. A disputed line goes back once with the reason. An unchanged disputed sentence can still be cut if the second model call misses it. A disputed headline or an empty remaining body blocks the piece. Local rules still run when the model returns no claims, but cannot recognise every paraphrase or interpret every reaction.
+Review the first draft and send combined corrections back once. With Vera selected, identical returned copy retains the original findings. Changed copy gets a second check. A surviving disputed sentence can still be cut if the second review misses it. A disputed headline can revert to the lead headline. If the problem cannot be located or no safe headline or body remains, hold the draft. A required story may qualify for a separate factual bulletin. Local rules still run when the model returns no claims, but cannot recognise every paraphrase or interpret every reaction.
 
 The regression case is Chelsea 2–0 Leicester on 6 December 2064. Chelsea had already won 3–0 at Stoke on 2 December and had gone ten league games unbeaten. Run `python -m pytest -q tests/test_editorial_evidence.py tests/test_fact_check.py tests/test_idle_research.py tests/test_editions.py`.
 
@@ -85,3 +87,16 @@ See [investigative reporting](archive-research.md#investigative-reporting-and-pr
 A question must name a participating club and cite one to three retained evidence rows. A revision must identify a recalled thread. An empty revision closes it. Source copies stay in the local journal. Row validation checks references only, so a reporter must verify the premise again. Recall is scoped by archive, writer and club, strictly before the reporting day, within 365 days. It shows at most four open threads, collapsing alternative drafts for the same club and fixture on one day. Older revisions remain on disk. No direct journal injection into final copy or public profiles. Questions may be sent to the configured model for subsequent research. No past articles were backfilled.
 
 For a private editor–reporter exchange, see [Editorial follow-up](archive-research.md#editorial-follow-up). Editors may question a draft without access to the reporter’s personal notebook. Their interpretations can steer the reporting and their arithmetic can be wrong. Check factual claims against the dated records before using a proof.
+
+## National papers · 17 December 2026
+
+The planner reserves eligible local coverage before other outlets choose. Existing date, publication, beat and minimum score checks still apply. The editor sees reserved pitches marked must even outside the shortlist, picks the lead, assigns writers and angles, and can leave discretionary pages empty. A crowded paper can grow to hold its required coverage and one editorial choice. Specialists still have their own beats. A transfer across two covered countries can have an angle in each country.
+
+* England, Spain, Italy, Germany and France get top-flight roundups even for a short matchday. A Chelsea report and a Premier Division roundup can coexist. The last roundup in a cycle carries a table note when the leader changes or clubs cross the historical drop line, where the archive can establish a comparable table.
+* Domestic senior cups use a minimum competition weight of 3.35 (90 on FM’s reputation scale, with the existing crowd fallback). Results are grouped by competition and matchday. Title decisions, reported relegations and high-profile sackings are protected.
+* A single European result qualifies even during a domestic break. Results are ordered by competition weight times the existing occasion multiplier, then local team reputation. The highest-weight available European preview within seven days gets a place, with story score breaking ties.
+* Reserve the highest-scoring eligible completed transfer and all record moves, world stars (8,000 or more) and fees at or above the existing £20m big-bid threshold. In the absence of a completed deal, protect the strongest qualifying bid. Interest and rumours remain editorial choices.
+* If a required news draft fails, use a short sports desk bulletin generated from its primary records when available. It uses no model, rejected prose or invented byline. Archive-desk pieces are marked with model archive-desk. The normal draft/publication setting applies. Missing data can still prevent coverage.
+* The regular GPT-6 Luna chat writer uses reasoning effort none for tool requests, following the API rejection in the 17 December run. Saved agents have independent settings. Job progress reports completions in arrival order, including failed drafts.
+
+Offline planning replays used the 2064 windows 4–7 December (five domestic roundups), 7–11 December (five European reports led by the Champions League), 15–17 December (no completed top-flight results) and 28 August–2 September (eight protected transfer slots across the five papers). These checks used open shortlists without previous publication exclusions. No paid articles were produced.

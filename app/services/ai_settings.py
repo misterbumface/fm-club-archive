@@ -261,6 +261,9 @@ def set_papers_model(model: str) -> None:
         setting.value = model
 
 
+VERA = "agent:vera-sokolov"
+MARGOT = "agent:margot-vale"
+LUNA = "agent:luna"
 CHECKER_MODEL_SETTING_KEY = "checker_model"
 
 
@@ -273,7 +276,7 @@ def get_checker_model() -> str:
         return fallback
     setting = AppSetting.query.filter_by(key=CHECKER_MODEL_SETTING_KEY).first()
     value = RENAMED_MODELS.get(setting.value, setting.value) if setting else None
-    return value if value in ALLOWED_DEEPSEEK_MODELS else fallback
+    return value if value == VERA or value in ALLOWED_DEEPSEEK_MODELS else fallback
 
 
 def set_checker_model(model: str | None) -> None:
@@ -284,8 +287,8 @@ def set_checker_model(model: str | None) -> None:
         if setting is not None:
             db.session.delete(setting)
         return
-    if model not in ALLOWED_DEEPSEEK_MODELS:
-        raise ValueError("Choose DeepSeek V4 Pro, DeepSeek V4.1 Flash or GPT-6 Luna for the fact checker.")
+    if model != VERA and model not in ALLOWED_DEEPSEEK_MODELS:
+        raise ValueError("Choose Vera Sokolov, DeepSeek V4 Pro, DeepSeek V4.1 Flash or GPT-6 Luna for the fact checker.")
     if setting is None:
         db.session.add(AppSetting(key=CHECKER_MODEL_SETTING_KEY, value=model))
     else:
@@ -293,6 +296,12 @@ def set_checker_model(model: str | None) -> None:
 
 
 def deepseek_model_label(model: str) -> str:
+    if model == LUNA:
+        return "Luna · OpenAI agent"
+    if model == MARGOT:
+        return "Margot Vale"
+    if model == VERA:
+        return "Vera Sokolov"
     if model.startswith(OLLAMA_PREFIX):
         return f"Ollama · {model.removeprefix(OLLAMA_PREFIX)}"
     for server in LOCAL_SERVERS.values():
@@ -313,6 +322,8 @@ def deepseek_model_label(model: str) -> str:
 def ai_model_provider(model: str | None = None) -> str:
     """Return the provider for the selected writing model."""
     selected = model or get_deepseek_model()
+    if selected in (VERA, MARGOT, LUNA):
+        return "openai"
     if selected.startswith(OLLAMA_PREFIX):
         return "ollama"
     for provider, server in LOCAL_SERVERS.items():
@@ -504,7 +515,7 @@ DEFAULT_TOP_MODEL = "deepseek-v4-pro"
 TOP_COUNT_SETTING_KEY = "top_stories"
 DEFAULT_TOP_COUNT, MAX_TOP_COUNT = 3, 10
 TEXT_CHECKS_SETTING_KEY = "text_checks"  # "1": the checks after the writing (repeats, the headline's case)
-EDITOR_MODELS = ("gpt-6-luna", "deepseek-flash")
+EDITOR_MODELS = ("gpt-6-luna", "deepseek-flash", MARGOT)
 
 
 def _setting(key: str, default: str) -> str:
@@ -531,7 +542,7 @@ def get_editor_model() -> str:
 def get_top_model() -> str:
     """The model of the cycle's top stories: '' means the papers' own model (no stronger model)."""
     value = RENAMED_MODELS.get(_setting(TOP_MODEL_SETTING_KEY, DEFAULT_TOP_MODEL), _setting(TOP_MODEL_SETTING_KEY, DEFAULT_TOP_MODEL))
-    return value if value == "" or _papers_model(value) else DEFAULT_TOP_MODEL
+    return value if value in ("", LUNA) or _papers_model(value) else DEFAULT_TOP_MODEL
 
 
 def get_top_count() -> int:
@@ -549,9 +560,9 @@ def set_newsroom(editor: str | None, top_model: str | None, top_count: str | int
     """Keep the editor's model, the top stories' model and number, and the checks after the writing."""
     editor = (editor or "").strip()
     if editor not in ("off", "", *EDITOR_MODELS):
-        raise ValueError("Choose GPT-6 Luna, DeepSeek V4.1 Flash, automatic or off for the editor.")
+        raise ValueError("Choose GPT-6 Luna, DeepSeek V4.1 Flash, automatic or off, or select Margot Vale.")
     top_model = RENAMED_MODELS.get((top_model or "").strip(), (top_model or "").strip())
-    if top_model and not _papers_model(top_model):
+    if top_model and top_model != LUNA and not _papers_model(top_model):
         raise ValueError("Choose a hosted model, an LM Studio or oMLX model, or the papers' own model for the top stories.")
     try:
         count = int(top_count if top_count not in (None, "") else DEFAULT_TOP_COUNT)

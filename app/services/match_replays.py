@@ -737,6 +737,9 @@ def _notebook_facts(connection, fixture_id: int, names) -> dict | None:
             if not s["xg_ambiguous"] and s["xg"] is not None:
                 chance["xg"] = round(s["xg"], 2)
             chance.update(shooting_context(s))
+            # The broad delivery lanes can disagree with the more precise shooting position.
+            if "shot_position" in chance:
+                chance["from_the"] = chance["shot_position"]["side"]
             facts["key_chances"].append({k: v for k, v in chance.items() if v is not None})
     if best and best["xg"] >= 0.15:
         facts["best_chance_not_scored"] = {**shooting_context(best), "minute": when(best["minute"], best["added"]), "player": names.person(best["person_uid"]),

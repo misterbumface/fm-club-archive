@@ -338,6 +338,11 @@ def _titles(w: _World) -> list[Lead]:
             stature *= 1 + max(0, min(winner_rep, facts["runner_up_reputation"]) - BIG_FINALISTS) / 10_000
         facts["big_occasion"] = (comp.get("reputation") or 0) >= BIG_OCCASION and (comp["scope"] != "league" or (comp.get("level") or 1) == 1)
         score = (w.weight(e["competition_uid"]) * 10 * rarity * stature * (1.2 if comp["scope"] in ("continental", "national_teams") else 1))
+        if ((comp["scope"] == "league" and comp.get("level") == 1) or
+                (comp["scope"] in ("cup", "continental") and w.weight(e["competition_uid"]) >= 3.35)):
+            facts["major_title"] = True
+            if comp.get("nation_uid") and comp.get("scope") != "continental":
+                facts["domestic_beat"] = f"nation:{comp['nation_uid']}"
         leads.append(Lead("title", f"{winner} {angle}: {comp['name']} {e['season_label']}", e["decided_on"] if isinstance(e["decided_on"], date)
                           else date.fromisoformat(str(e["decided_on"])), score, facts,
                           [f"edition:{e['competition_uid']}:{e['year']}", f"club:{e['winner']}"],
@@ -603,7 +608,9 @@ def _transfers(w: _World) -> list[Lead]:
                            "world_reputation": t["reputation_world"], "angles": angles},
                           [f"person:{t['person_uid']}", f"club:{to_uid}"] + ([f"club:{t['from_uid']}"] if t["from_uid"] else []),
                           w.beats_for(to_uid, t["from_uid"], competition_uid=to_league) | {"transfers"}))
-    leads = sorted(leads, key=lambda lead: -lead.score)[:25]
+    from app.services.national_press import major_move
+    ranked = sorted(leads, key=lambda lead: -lead.score)
+    leads = ranked[:25] + [lead for lead in ranked[25:] if major_move(lead.facts)]
     for lead in leads:
         if lead.facts["kind"] != "Loan" or lead.score >= 40:
             lead.facts.update(now.transfer_context(w, int(lead.refs[0].split(":")[1]), int(lead.refs[1].split(":")[1]), lead.date))

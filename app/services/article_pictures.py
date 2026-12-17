@@ -19,6 +19,7 @@ import re
 import urllib.request
 
 from app.extensions import db
+from app.services.edition_visibility import visible
 from app.models.world_soccer_article import WorldSoccerArticle
 from app.models.world_soccer_issue import WorldSoccerIssue
 from app.services import world_portraits
@@ -539,7 +540,7 @@ def clubs_in_the_news(limit: int = 20) -> list[int]:
 
     def most(entity_type: str, count: int) -> list[int]:
         rows = (db.session.query(WorldSoccerEntityLink.entity_id, func.count(WorldSoccerEntityLink.id).label("n"))
-                .join(WorldSoccerArticle).join(WorldSoccerIssue).filter(WorldSoccerIssue.status == "published",
+                .join(WorldSoccerArticle).join(WorldSoccerIssue).filter(WorldSoccerIssue.status == "published", visible(),
                                                                          WorldSoccerEntityLink.entity_type == entity_type)
                 .group_by(WorldSoccerEntityLink.entity_id).order_by(func.count(WorldSoccerEntityLink.id).desc()).limit(count).all())
         return [row[0] for row in rows]
@@ -589,7 +590,7 @@ def competitions_in_the_news(limit: int = 20) -> list[int]:
     from app.models.world_soccer_entity_link import WorldSoccerEntityLink
 
     rows = (db.session.query(WorldSoccerEntityLink.entity_id, func.count(WorldSoccerEntityLink.id).label("n"))
-            .join(WorldSoccerArticle).join(WorldSoccerIssue).filter(WorldSoccerIssue.status == "published",
+            .join(WorldSoccerArticle).join(WorldSoccerIssue).filter(WorldSoccerIssue.status == "published", visible(),
                                                                      WorldSoccerEntityLink.entity_type == "competition")
             .group_by(WorldSoccerEntityLink.entity_id).order_by(func.count(WorldSoccerEntityLink.id).desc()).limit(limit).all())
     return [row[0] for row in rows]

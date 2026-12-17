@@ -11,7 +11,7 @@
 <div class="scope">{{ total }} ranked players<br>FM season average</div></header>
 {% else %}
 <header><div><small>League football &nbsp; / &nbsp; {{ start.strftime('%d %b %Y') }} – {{ end.strftime('%d %b %Y') }}</small>
-<h1>Players</h1></div><div class="scope">{{ total }} {{ "ranked players" if profile=="role" else "qualifying club spells" }}<br>{{ "League appearances" if profile=="role" else "League starts only" }} · {{ "Per 100 shots on target" if profile=="save" else "Minutes weighted" if profile=="role" else "Per 90 unless %" }}</div></header>
+<h1>Players</h1></div><div class="scope">{{ total }} {{ "players with evidence" if profile=="role" else "qualifying club spells" }}<br>{{ "League appearances" if profile=="role" else "League starts only" }} · {{ "Per 100 shots on target" if profile=="save" else "Role evidence" if profile=="role" else "Per 90 unless %" }}</div></header>
 {% endif %}
 <form method="get" class="filters" id="choices">
 <label>Position<select name="position" onchange="if(this.form.profile.value!=='role'){this.form.profile.value=''};if(this.form.elements.role){this.form.elements.role.value='';this.form.elements.duty.value=''}this.form.submit()">{% for k,v in positions.items() %}<option value="{{ k }}" {{ 'selected' if k==position }}>{{ v[0] }}</option>{% endfor %}</select></label>
@@ -65,7 +65,7 @@
 </tbody></table></div>
 {% endif %}
 {% endif %}
-{% if rows or provisional %}
+{% if rows or (profile!="role" and provisional) %}
 <p id="none" hidden>No matches in this group. Try a different name or lower the minimum minutes.</p>
 <script>
 (()=>{
@@ -76,7 +76,7 @@ document.querySelector('#filter').addEventListener('input',e=>{
  for(const row of rows){row.hidden=!clean(row.dataset.search).includes(clean(e.target.value.trim()));if(!row.hidden){n++;if(row.cells[0].textContent!=='—')ranked++}}
  document.querySelector('#matches').textContent=table.classList.contains('assignments')?ranked:n;document.querySelector('#none').hidden=!!n
 });
-let current=table.rows[0].cells.length-1,dir=-1;
+let current={{ '0,dir=1' if profile=='role' else 'table.rows[0].cells.length-1,dir=-1' }};
 for(const btn of table.querySelectorAll('button'))btn.onclick=()=>{
  const i=+btn.dataset.index;dir=current===i?-dir:(i<2?1:-1);current=i;
  const value=r=>Number(r.cells[i].dataset.value??r.cells[i].textContent);
@@ -87,6 +87,7 @@ for(const btn of table.querySelectorAll('button'))btn.onclick=()=>{
 }
 })();
 </script>
+{% elif profile=="role" %}<h2>No qualifying role evidence</h2><p>Try a lower minimum or a wider group.</p>
 {% elif profile=="fm" %}<h2>No verified league averages in this selection</h2><p>Try a lower minimum or a wider group. Role analysis remains available for recorded matches.</p>
 {% else %}<h2>No qualifying league starts</h2><p>Try a longer period, a lower minimum or a wider competition group.</p>{% endif %}
 {% endif %}

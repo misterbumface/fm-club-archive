@@ -4,16 +4,16 @@ Desktop release of 16 December 2026. The football check used 9 December 2064 in 
 
 ## What the two views answer
 
-**Players → FM season average** answers who has the highest average match rating in the selected league or group. **Role analysis** asks what a player did in recorded assignments and how those figures compare with peers. A rank in one view can differ substantially from a rank in the other. The [research desk](archive-research.md#players-and-the-rankings-tool) uses the same queries as the desktop.
+**Players → FM season average** answers who has the highest average match rating in the selected league or group. **Role analysis** asks what a player did in recorded assignments and how those figures compare with peers. Both views use the same FM rank. Role analysis has no independent leaderboard. The [research desk](archive-research.md#players-and-the-rankings-tool) uses the same queries as the desktop.
 
 | Decision | FM season average | Role analysis |
 | --- | --- | --- |
 | Source | Verified league record dated to the archive day | Individual league appearances with a recognised role |
-| Default | All positions, five leading divisions, 450 league minutes | 180 days, 450 scored minutes across assignments |
+| Default | All positions, five leading divisions, 450 league minutes | 180 days, 450 measured minutes across assignments |
 | Denominator | FM’s rated appearances | Minutes with measurements, or attempts for percentages |
 | Position | Group with most observed minutes, including equal leaders | Actual position group per appearance |
-| Missing tactics | Eligible on the all-positions board | Unknown duties separate, missing roles excluded |
-| Goalkeepers | Same rule as outfield players | At least 20 measured on-target attempts across scored assignments |
+| Missing tactics | Eligible on the all-positions board | Fixed duties derived separately, other missing duties unknown |
+| Goalkeepers | Same rule as outfield players | Raw figures below 20 measured shots in the assignment |
 | Missing FM record | Absent from primary board | A report estimate can appear with an ≈ mark |
 
 Select a single league for domestic ranks. The default group uses up to five top divisions with verified records, ordered by competition reputation in the save. This selects the pool. No club, award, player reputation, potential or tactical score changes the FM rating. A transfer can produce multiple club and competition lines. Compare the same season, club and competition before drawing conclusions.
@@ -25,6 +25,20 @@ Divide the saved sum of ratings in tenths by ten times the number of rated appea
 For example, 790 tenths over 11 ratings gives 7.181818… and 1,149 tenths over 16 gives 7.18125. Both display 7.18. The first ranks ahead. Starts plus substitutes can exceed the number of ratings. The minimum uses all league minutes. It is an archive setting, and FM’s own eligibility rules have not been established for every competition.
 
 The minimum can be 90, 270, 450, 900 or 1,350 minutes. The primary view always covers the current season. The 90, 180 and 365-day windows apply to diagnostic profiles. Selecting a position keeps the whole FM league average. A position filter needs observed positions, so try All positions if evidence is missing.
+
+## Evidence rules after review
+
+Expand an assignment to see measure minutes and peer percentiles. Only selecting one role unlocks an optional score, with a fixed minimum of 450 scored minutes in that role. The app combines duties by minutes within that role. It never ranks these scores. Below 90% coverage describe only the measured sample. A season claim about a measure also needs 90% coverage for that individual measure. An unavailable denominator never qualifies.
+
+The game’s recorded roles are decoded by [fm_tactics](../app/services/fm_tactics.py). The [fixed-duty map](../app/services/role_ratings.py) was cross-checked against the [FM24 Scout role table](https://github.com/mickyyy68/fm24-scout/blob/master/docs/FM_DATA_STRUCTURE.md). The save does not supply a complete list of legal role and duty pairs. The map is FM24-specific and applies at query time only. Explicit plans take precedence.
+
+| Fixed duty | Roles |
+| --- | --- |
+| Attack | Advanced Forward, Poacher, Trequartista, Raumdeuter, Shadow Striker |
+| Support | False Nine, Enganche, Box to Box Midfielder, Carrilero, Regista, Roaming Playmaker |
+| Defend | Goalkeeper, Anchor, Half Back, No Nonsense Full Back, Inverted Full Back |
+
+The original English trial had 246 eligible players. Only 26 had complete role coverage and 100 fell below 75%. On those same players, resolving fixed duties explained 25,956 minutes and reduced unknown duty time from 58.8% to 46.5%. The evidence view also retains two additional players with measured minutes, bringing it to 248. The primary English board still has 271.
 
 ## How a record reaches the archive
 

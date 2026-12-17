@@ -72,7 +72,9 @@ See the [Archive guide](docs/README.md) for current controls and troubleshooting
   decade and illustrated chapters. Existing stories use the layout automatically.
 - [Lazy writer](docs/lazy-writer.md) offers Off, Idle only and Run now in **Settings → Writing**.
 - [Player rankings](docs/player-rankings.md) explains FM averages, role analysis and the evidence available to Paco.
-- [Newsroom](docs/newsroom.md) explains staff careers, supporter memories and research.
+- [Newsroom](docs/newsroom.md) explains staff careers, protected coverage, commissioning and checks.
+- [World Sport](docs/world-sport.md) covers the imported-day limit, local preview, corrections and website publication.
+- [16–17 December release](docs/release-2026-12-17.md) records the installed configuration, trial findings and deployment checks.
 - [Match centre](docs/replays.md) covers tactical and 3D replays, queues and estimated shot speeds.
 
 - **Play the game as usual and save.** Then, in the app, import the new save. The app shows a

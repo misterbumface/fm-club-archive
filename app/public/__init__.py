@@ -19,6 +19,7 @@ from markupsafe import Markup, escape
 
 from app.extensions import db
 from app.public import football, history
+from app.services.edition_visibility import cutoff, visible
 
 PUBLIC_PORT = 8080
 SITE_NAME = "World Sport"
@@ -160,7 +161,7 @@ def _edition_days() -> list[date]:
     from app.models.world_soccer_issue import WorldSoccerIssue as Issue
 
     if "edition_days" not in g:
-        g.edition_days = sorted(day for (day,) in db.session.query(Issue.publication_date).filter(Issue.status == "published").distinct())
+        g.edition_days = sorted(day for (day,) in db.session.query(Issue.publication_date).filter(Issue.status == "published", visible()).distinct())
     return g.edition_days
 
 
@@ -271,7 +272,7 @@ def stories(limit: int | None = None, section: str | None = None, among: set[int
         return []
     rows = (db.session.query(Article.id, Article.lead_key, Article.section, Article.prominence, Issue.publication_date,
                              db.func.json_extract(Article.lead, "$.date").label("event_day")).join(Issue)
-            .filter(Issue.status == "published").order_by(Issue.publication_date.desc(), Article.sort_order).all())
+            .filter(Issue.status == "published", visible()).order_by(Issue.publication_date.desc(), Article.sort_order).all())
     best: dict = {}
     for article in rows:
         key = article.lead_key or f"article:{article.id}"
@@ -422,7 +423,7 @@ def ticker() -> list[dict]:
     each a link. Asked for by the page only when it is drawn; kept for a minute."""
     if not current_app.config.get("PUBLIC_TICKER", True):  # the page tests read whole pages
         return []
-    key = id(current_app._get_current_object())
+    key = (id(current_app._get_current_object()), cutoff())
     made = _ticker_cache.get(key)
     if made and time.monotonic() - made[0] < TICKER_SECONDS:
         return made[1]
@@ -449,7 +450,7 @@ def _ticker_items() -> list[dict]:
     return items
 
 
-@public_bp.app_context_processor
+@public_bp.context_processor
 def site():
     return {"ticker": ticker, "site_name": SITE_NAME, "sections": [(key, name) for key, (name, _) in SECTIONS.items()], "picture": picture,
             "followed_teams": football.followed(), "picture_of": face_url, "slug": slug, "major_tournament": _major_tournament(),
@@ -805,7 +806,7 @@ def story(article_id: int, name: str | None = None):
     from app.models.world_soccer_article import WorldSoccerArticle
 
     article = db.session.get(WorldSoccerArticle, article_id)
-    if article is None or article.issue.status != "published":
+    if article is None or article.issue.status != "published" or not visible(article.issue):
         abort(404)
     key = section_of(paper_section(article))
     more = [a for a in stories(SECTION_PAGE, key) if a.id != article.id][:6]

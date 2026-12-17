@@ -20,6 +20,7 @@ from app.services.story_leads import Lead
 
 log = logging.getLogger(__name__)
 
+EXTENDED_POOL = 60
 POOL = 24  # the candidates each paper shows the editor, best first by points
 SIZES = ("full", "brief")
 CHEAP_MODELS = ("gpt-6-luna", "deepseek-flash")  # the editor is always a cheap hosted model
@@ -45,7 +46,10 @@ Judge importance like a real editor, not by the points shown (they are a rough g
 - A big club, a famous player, a large fee, a title, a relegation, a final, a record, a shock result: news.
 - Prefer a varied paper: not five transfers in a row, not five numbers pieces.
 - A paper prints at most its "room" stories; fewer is fine when the candidates are weak. At most "full_at_most" are full.
-- Stories marked "must" stay in that paper (put them where they belong in the order).
+- Keep every "must" in its assigned paper, including both national angles on a cross-border transfer.
+  Choose the lead, assign distinct questions and fill remaining places freely. A roundup can accompany a club report.
+  In league rounds cover significant changes at the top and the relegation line. In Europe give priority to the
+  highest prestige competition and key ties for local clubs. Keep completed deals separate from bids and rumours.
 
 Use 3D highlights sparingly. Most stories need none. For a full story about a major fixture, a decisive
 moment, an upset or an exceptional goal, choose one game only if seeing it adds to the reporting.
@@ -61,7 +65,7 @@ Answer only with JSON: {{"papers": [{{"paper": "<slug>", "stories": [{{"id": <id
 
 def _short_facts(lead: Lead) -> str:
     """A few of the lead's short facts, for the editor's eye (a fee, the games missed, a round)."""
-    parts = []
+    parts = ["Form across competitions, not league points"] if lead.kind == "crisis" else []
     for key, value in lead.facts.items():
         if isinstance(value, (str, int, float)) and not isinstance(value, bool) and len(str(value)) <= 60:
             parts.append(f"{key.replace('_', ' ')}: {value}")
@@ -72,6 +76,8 @@ def _short_facts(lead: Lead) -> str:
 
 def _event(lead: Lead) -> str | None:
     """What the story is about, so the same event is seen in two papers: its game, else its first person or club."""
+    if lead.kind in {"league_round", "cup_round", "european_nights"}:
+        return lead.key
     return next((r for r in lead.refs if r.startswith("match:")), None) or next(iter(lead.refs), None)
 
 
@@ -228,7 +234,7 @@ def editor_model() -> tuple[str, str] | None:
     from app.services import ai_settings
 
     chosen = ai_settings.get_editor_model()
-    if chosen == "off":
+    if chosen in ("off", ai_settings.MARGOT):
         return None
     papers = ai_settings.get_papers_model()
     for model in ([chosen] if chosen else []) + ([papers] if papers in CHEAP_MODELS else []) + list(CHEAP_MODELS):

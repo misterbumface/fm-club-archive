@@ -349,6 +349,12 @@ footer a { color: #fff; }
 {% block page_css %}{% endblock %}</style>
 </head>
 <body>
+{% if request.blueprint == 'public' and request.path.startswith('/preview/') %}
+<div style="padding:10px 4%;background:#fff4d8;color:#252525;font:16px system-ui">
+  <a style="color:inherit;text-decoration:underline" href="{{ url_for('news.newsstand') }}">← Newsstand</a>
+  · Local preview of World Sport
+</div>
+{% endif %}
 <header class="mast"><div class="wrap">
   <a class="brand" href="{{ url_for('public.front') }}" aria-label="{{ site_name }} home">{% for letter in site_name %}<span class="{{ 'gap' if letter == ' ' }}">{{ letter if letter != ' ' }}</span>{% endfor %}</a>
   <span class="date">{% block when %}{% endblock %}</span>

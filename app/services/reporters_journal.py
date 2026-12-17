@@ -8,10 +8,46 @@ from pathlib import Path
 from uuid import uuid4
 
 
+# Only reviewed methods can enter the writer's instructions. Never reuse draft text.
+LESSONS = {
+    "reconcile": "Check season claims against verified totals for the same player, competition and dates. "
+    "Reconcile appearances, minutes and relevant events with the match list. Retain the totals and supporting rows.",
+    "missing": "A blank or absent record is unknown. Check another source before claiming zero or no assist. "
+    "Limit claims to the evidence available.",
+    "coverage": "Before disputing a total, check every relevant fixture including later pages. "
+    "If the list is incomplete, leave the discrepancy open. Never fill gaps by guessing.",
+}
+
+
 class Journal:
     def __init__(self, path, writer_id):
         self.path = Path(path).resolve()
         self.writer_id = int(writer_id)
+
+    def teach(self, day, fixture, codes):
+        """Record editor-approved methods after a review. Replaying a review is safe."""
+        codes = tuple(codes)
+        if not codes or any(code not in LESSONS for code in codes):
+            raise ValueError("Choose reviewed reporting lessons")
+        self.path.touch(mode=0o600, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""create table if not exists lessons(
+                writer integer, day text, fixture integer, code text,
+                primary key(writer,day,fixture,code))""")
+            db.executemany("insert or ignore into lessons values(?,?,?,?)",
+                           [(self.writer_id, str(day), fixture, code) for code in codes])
+
+    def lessons(self, day):
+        """Methods transfer between clubs, starting the day after the reviewed assignment."""
+        if not self.path.exists():
+            return []
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True)) as db:
+            if not db.execute("select 1 from sqlite_master where type='table' and name='lessons'").fetchone():
+                return []
+            learned = {r[0] for r in db.execute(
+                "select distinct code from lessons where writer=? and day<?", (self.writer_id, str(day))
+            )}
+        return [code for code in LESSONS if code in learned]
 
     def recall(self, day, clubs):
         if not self.path.exists():

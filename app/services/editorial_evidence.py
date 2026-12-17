@@ -2,7 +2,7 @@
 
 import calendar
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from app.services import world_queries as q
 from app.services.fact_check import Finding
@@ -175,7 +175,44 @@ def review(text, notebook):
             yield from gap_check(sentence, facts)
 
 
-def model_checks(checker, claims, text):
+_NON_DOMESTIC = re.compile(
+    r"\b(?:Champions League|Europa League|Conference League|UEFA|Copa Libertadores|"
+    r"league phase|European (?:campaign|record|form)|in Europe|cup|continental)\b", re.I
+)
+
+
+def scope_mismatch(claim, notebook):
+    """The automated table/record lookup only knows today's domestic league.
+    A mismatched denominator is not grounds to correct or delete a sentence.
+    """
+    kind = claim.get("kind")
+    if kind not in {"place", "record", "form", "title_run", "player_season"}:
+        return False
+    sentence = claim.get("sentence") or ""
+    if claim.get("scope") in ("historical", "subset", "other_competition", "uncertain"):
+        return True
+    story = (notebook or {}).get("story") or {}
+    facts = story.get("facts") or {}
+    if story.get("kind") == "anniversary" and not re.search(r"\b(?:now|currently|this season)\b", sentence, re.I):
+        return True
+    if kind == "player_season":
+        return bool(re.search(
+            r"\b(?:starts?|started|in (?:the|that|this) (?:role|position)|"
+            r"recorded (?:games|matches|minutes)|in which .{0,30}(?:counted|recorded))\b", sentence, re.I
+        ) or _NON_DOMESTIC.search(str(claim.get("competition") or "")))
+    if any(_NON_DOMESTIC.search(str(v)) for v in (sentence, claim.get("league"), claim.get("competition"))):
+        return True
+    # In a European preview an unqualified “third with 13 points” is ambiguous.
+    if _NON_DOMESTIC.search(str(facts.get("competition") or "")):
+        domestic = [str(facts.get(f"{side}_in_their_own_league") or "").partition(":")[0]
+                    for side in ("home", "away")]
+        return not any(name and name.casefold() in sentence.casefold() for name in domestic) and not re.search(
+            r"\b(?:domestic|domestically|domestic league)\b", sentence, re.I
+        )
+    return False
+
+
+def model_checks(checker, claims, text, notebook=None):
     """Use the same evidence standard for publication, corrections and retrospective review."""
     sentences = set(re.split(r"(?<=[.!?])\s+|\n+", text)) | set(text.splitlines())
     for claim in claims:
@@ -183,6 +220,9 @@ def model_checks(checker, claims, text):
         if not isinstance(sentence, str):
             continue
         kind = claim.get("kind")
+        if scope_mismatch(claim, notebook):
+            yield Finding(sentence, claim, "unknown", "Needs matching competition, period or sample.")
+            continue
         if kind in ("pressure", "calendar") and sentence not in sentences:
             continue
         if kind == "calendar" and (MONTH.search(sentence) or DROUGHT.search(sentence)):
@@ -306,7 +346,7 @@ def match_facts(connection, lead, day):
     w = _World(connection, day, day)
     sides = (("home", int(home)), ("away", int(away)))
     for side, _ in sides:
-        for field in ("place_now", "league_season", "in_their_own_league"):
+        for field in ("place_before_matchday", "place_now", "league_season", "in_their_own_league"):
             facts.pop(f"{side}_{field}", None)
     scope = w.comp(uid).get("scope")
     if scope == "league":
@@ -316,7 +356,14 @@ def match_facts(connection, lead, day):
         facts.update(now._own_league_facts(w, uid, sides))
     else:
         return facts
+    prior_day = date.fromisoformat(played) - timedelta(days=1)
+    prior = _World(connection, prior_day, prior_day)
+    old, ranks = [], {}
+    if prior.season == w.season:
+        old, ranks, _ = now._table(prior, uid) if scope == "league" else now._phase_table(prior, uid, {})
     for side, team in sides:
+        if team in places and team in ranks and old[ranks[team]-1]["played"] + 1 == table[places[team]-1]["played"]:
+            facts[f"{side}_place_before_matchday"] = now._place_words(prior, uid, old, ranks, team, form=False)
         if team in places:
             facts[f"{side}_place_now"] = now._place_words(w, uid, table, places, team, form=False)
         if scope == "league" and (
@@ -324,3 +371,40 @@ def match_facts(connection, lead, day):
         ):
             facts[f"{side}_league_season"] = now._league_record(w, team, uid, played)
     return facts
+
+
+def form_record(notebook):
+    facts = notebook.get("story", {}).get("facts", {})
+    games, team = facts.get("the_last_games"), facts.get("team")
+    if not games or not team:
+        return
+    results = [line.rsplit(", ", 1)[-1] for line in games]
+    if not all(r == "a draw" or r.endswith(" won") for r in results):
+        return
+    wins, draws = results.count(team + " won"), results.count("a draw")
+    if facts.get("points_from_them") != f"{3*wins+draws} of {3*len(games)}":
+        return
+    return dict(team=team, games=len(games), wins=wins, draws=draws, losses=len(games)-wins-draws)
+
+
+def competition_split(connection, refs, games, cutoff):
+    """Match the exact dated form window, rejecting missing or ambiguous fixtures."""
+    clubs = [int(r[5:]) for r in refs if r.startswith("club:") and r[5:].isdigit()]
+    if len(clubs) != 1 or not games:
+        return {}
+    result = {}
+    for line in games:
+        day = line[:10]
+        rows = q._rows(connection, """
+            select f.id fixture, c.name competition, h.name home, a.name away, f.home_goals hg, f.away_goals ag
+            from fixtures f join competitions c on c.fm_uid=f.competition_uid
+            join teams h on h.fm_uid=f.home_uid join teams a on a.fm_uid=f.away_uid
+            where f.date=:day and f.date<=:cutoff and (f.home_uid=:club or f.away_uid=:club)
+            and f.home_goals is not null""", day=day, cutoff=str(cutoff), club=clubs[0])
+        if len(rows) != 1:
+            return {}
+        row = rows[0]
+        if not line.startswith(f"{day}: {row['home']} {row['hg']}-{row['ag']} {row['away']},"):
+            return {}
+        result.setdefault(row["competition"], []).append({"date": day, "fixture_id": row["fixture"]})
+    return result

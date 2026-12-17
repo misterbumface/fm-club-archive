@@ -129,16 +129,19 @@ def main():
             )
         journal = None
         earlier = []
+        lessons = []
         if args.investigate:
             from app.services.reporters_journal import journal_for
 
             journal = journal_for(args.archive, args.writer)
+            lessons = journal.lessons(session.day)
             earlier = journal.recall(session.day, clubs)
         start = time.monotonic()
         article = ar.file_match(
             session,
             complete,
             open_questions=earlier,
+            lesson_codes=lessons,
             follow_up=args.follow_up,
             challenge=args.challenge,
             limit=16 if args.investigate else 8,
@@ -161,6 +164,7 @@ def main():
                 print(f"Follow-up unavailable ({type(exc).__name__}). Keeping the draft.")
         record = dict(
             investigate=args.investigate,
+            lesson_codes=lessons,
             model=args.model,
             world=args.world,
             five_ws=args.five_ws or args.editor,

@@ -618,7 +618,7 @@ def request_with_questions(model: str, key: str, messages: list[dict], tools: li
                            temperature: float = 0.5) -> tuple[dict, list[dict]]:
     """The model's JSON answer after it has asked up to ``max_questions`` questions with the tools (27 Oct 2026): each
     question is answered by ``answer(name, arguments) -> str`` and the conversation goes on. Returns the answer and the
-    questions with their answers. A provider that refuses tools gets the plain request."""
+    questions with their answers. A failed tool request stops the commission."""
     from app.services.ai_settings import ai_model_provider
 
     ollama = ai_model_provider(model) == "ollama"
@@ -626,6 +626,14 @@ def request_with_questions(model: str, key: str, messages: list[dict], tools: li
     for _ in range(max_questions + 3):  # every question, the last turn, and a little room; never an endless conversation
         url, headers, payload = ai_request_config(model=model, api_key=key, messages=messages, max_tokens=MAX_TOKENS,
                                                   temperature=temperature, response_format={"type": "json_object"})
+        # GPT-6 Luna chat rejects function tools with reasoning (HTTP 400).
+        # Only the regular writer's tool turns use this setting, never saved agents.
+        if model == "gpt-6-luna":
+            payload["reasoning_effort"] = "none"
+        if model.lower().startswith("omlx:qwen"):
+            payload.pop("reasoning_effort", None)
+            payload.pop("response_format", None)
+            payload.update(chat_template_kwargs={"enable_thinking": True}, thinking_budget=2048, temperature=0.65)
         if len(asked) < max_questions:
             payload["tools"] = tools
         elif not ollama and asked:
@@ -636,8 +644,6 @@ def request_with_questions(model: str, key: str, messages: list[dict], tools: li
             raise StoryError(f"The AI model could not be reached: {exc}") from exc
         if response.status_code != 200:
             current_app.logger.warning("questions request failed: %s %s", response.status_code, response.text[:500])
-            if not asked:  # the provider takes no tools: write without questions
-                return request_json(model, key, messages, temperature), []
             raise api_error(response)
         data = response.json()
         message = data["choices"][0]["message"] if "choices" in data else data.get("message") or {}
@@ -658,14 +664,17 @@ def request_with_questions(model: str, key: str, messages: list[dict], tools: li
                     arguments = json.loads(arguments or "{}")
                 except ValueError:
                     arguments = {}
-            reply = answer(function.get("name", ""), arguments if isinstance(arguments, dict) else {})
-            asked.append({"question": f"{function.get('name')}({json.dumps(arguments, ensure_ascii=False)})", "answer": reply})
+            if len(asked) >= max_questions:
+                reply = '{"error":"Lookup budget exhausted. File now."}'
+            else:
+                reply = answer(function.get("name", ""), arguments if isinstance(arguments, dict) else {})
+                asked.append({"question": f"{function.get('name')}({json.dumps(arguments, ensure_ascii=False)})", "answer": reply})
             messages.append({"role": "tool", "content": reply, **({"tool_name": function.get("name")} if ollama else {"tool_call_id": call.get("id")})})
         if len(asked) >= max_questions:  # a model told only by tool_choice sent back blank text (27 Oct 2026): say it in words
             messages.append({"role": "user", "content": "That was the last question. Write the piece now, as the JSON object asked for."})
     else:
         raise StoryError("The AI model's answer was not a text: it kept asking questions.")
-    content = message.get("content") or ""
+    content = chat_content(data)[0]
     try:
         result = json.loads(content)
         if not isinstance(result, dict):
@@ -678,6 +687,8 @@ def request_with_questions(model: str, key: str, messages: list[dict], tools: li
             url, headers, payload = ai_request_config(model=model, api_key=key, messages=again, max_tokens=MAX_TOKENS,
                                                       temperature=temperature, response_format={"type": "json_object"})
             payload["tools"], payload["tool_choice"] = tools, "none"
+            if model == "gpt-6-luna":
+                payload["reasoning_effort"] = "none"
             response = requests.post(url, headers=headers, json=payload, timeout=ai_timeout(model, TIMEOUT_SECONDS))
             try:
                 result = json.loads(chat_content(response.json())[0])

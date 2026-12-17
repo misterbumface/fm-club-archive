@@ -1,9 +1,11 @@
 # Archive guide
 
-Current desktop behaviour, 16 December 2026. Dates on football pages come from the open save. The date on this guide is the software revision.
+Current desktop behaviour, 17 December 2026. Dates on football pages come from the open save. The date on this guide is the software revision.
 
 | I want to… | Start here |
 | --- | --- |
+| See what changed, what we measured and what remains open | [16–17 December release record](release-2026-12-17.md) |
+| Preview World Sport, check the imported date, correct an issue or republish | [Website and sync guide](world-sport.md) |
 | Check FM season ranks, role percentiles or why a player is missing | [Player rankings and evidence](player-rankings.md) |
 | Investigate a player or repeat a reporter trial | [Archive research](archive-research.md) |
 | Read an illustrated biography or explore a club decade | [Profiles and timelines](profiles.md) |

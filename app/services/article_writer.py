@@ -1,9 +1,7 @@
 """Write one article from one story lead, in one outlet's voice (docs/media-plan.md, step 3).
 
-The notebook is the lead's own facts and the background of the people and clubs it is about,
-read from the world database. The model chosen in Settings writes a headline, a standfirst and
-the body; every year and score in them must be in the notebook (story_writer.text_faults). One
-wrong draft gets one more try with its faults listed; a second wrong draft is refused.
+Only the commission and assigned voice go to the writer. Retain the full notebook locally
+for checks and pictures. The writer's own dated archive answers travel with the draft.
 """
 
 from __future__ import annotations
@@ -21,12 +19,12 @@ from sqlalchemy.engine import Connection
 from app.extensions import db
 from app.models import world as world_models
 from app.models.outlet import Outlet
-from app.services.reporting_world import reporting_world
-from app.services import dated_stats, editorial_evidence, match_replays, story_notebooks, world_queries as q
+from app.services.archive_research import Research
+from app.services import ai_settings, luna, vera, vera_memory, dated_stats, editorial_evidence, match_replays, story_notebooks, world_queries as q
 from app.services.ai_settings import get_checker_model, get_papers_model, get_top_model, resolve_ai_api_key, text_checks_on
-from app.services import archive_questions, fact_check, features, memories, pundits, story_leads_title
+from app.services import desk_tools, writer_answers, fact_check, features, memories, pundits, story_leads_title
 from app.services.story_leads import Lead
-from app.services.story_writer import ARTICLE_RULES, StoryError, hard_faults, request_json, request_with_questions, text_faults
+from app.services.story_writer import ARTICLE_RULES, StoryError, copied_text, level_score_faults, request_json, request_with_questions, winner_faults
 
 # How long an article is, by its place in the edition.
 PROMINENCE = {
@@ -435,7 +433,7 @@ PICTURE_RULE = ("The picture is one or two sentences for a photographer: the sin
 PICTURE_MAX = 500
 
 PROMPT = (
-    "You are {writer}, writing for {name}{tagline}. {persona}The outlet's voice: {voice} Write {length} about the story in "
+    "Journalist\nYou are {writer}, writing for {name}{tagline}. {persona}The outlet's voice: {voice} Write {length} about the story in "
     "the supplied notebook, published on {published}, in your own way. The notebook's dates are when things happened, and "
     "the paper comes out on {published}: tell each game and event on its own day ('on Monday', 'on 29 December', 'three days "
     "ago'), and use 'today', 'tonight' or 'this afternoon' only for what happened on {published} itself. {opening} The headline: {headline_form}. Do not open "
@@ -493,7 +491,7 @@ def article_notebook(connection: Connection, lead: Lead, published: date) -> dic
                 score = f" {fixture['home_goals']}-{fixture['away_goals']} " if fixture["home_goals"] is not None else " v "
                 game = (f"{names.get(int(home), {}).get('name', home)}{score}{names.get(int(away), {}).get('name', away)}, "
                         f"{date.fromisoformat(day):%-d %B %Y}")
-                notebook["match_report"] = {"the_game": game + " (this report is of this one game only)", **(report or {})}
+                notebook["match_report"] = {"fixture_id": fixture["id"], "the_game": game + " (this report is of this one game only)", **(report or {})}
                 if replayed:
                     notebook["match_report"]["replay"] = replayed
             elif fixture and "players_we_know_of" not in notebook:  # the report is gone: the rows kept for the followed players
@@ -526,6 +524,13 @@ def article_notebook(connection: Connection, lead: Lead, published: date) -> dic
             notebook["connections"] = links
     if settled := story_leads_title.writer_facts(connection, lead.refs, published):
         notebook["league_titles_already_won"] = settled
+    if record := editorial_evidence.form_record(notebook):
+        notebook["archive_count_of_the_last_games"] = record
+        games = notebook["story"]["facts"]["the_last_games"]
+        split = editorial_evidence.competition_split(connection, lead.refs, games, published)
+        notebook["form_scope"] = "Competitive games across competitions. Points are a form measure."
+        if split:
+            notebook["form_dates_by_competition"] = split
     return _for_writer(notebook)
 
 
@@ -934,6 +939,94 @@ def deal_forms(count: int, rng: random.Random | None = None) -> list[dict]:
     return [{"opening": openings[i % len(openings)], "headline": headlines[i % len(headlines)]} for i in range(count)]
 
 
+def desk_notes(notebook):
+    return json.dumps(notebook, ensure_ascii=False, default=str, separators=(",", ":"))
+
+
+# Only structured, dated lead evidence. Never promote a pitch, writer memory or generated prose to a fact.
+DESK_FIELDS = """
+competition date home away score round stage the_tie who_goes_through the_shoot_out_score
+player person manager club team age nationality position season match_day country priority_competition
+status kind from to his_club bidder bid_date status_known_since completes_on clubs_after_him rumoured
+the_club_after_him reported_fee fee rising_with_add_ons_to the_bid on reported_on in_charge_since
+winner runner_up decided_on milestone club_goals goals_this_season previous_record_holder previous_record
+players role together without_one_of_them age_now team_now years_since_our_report seasons_since
+champions points_now title_won_on games_left_when_it_was_won second points_clear_of_second
+place points played form run recent_results team_sheets_read systems games_this_cycle
+new_job at since club_games main_club_as_a_player now the_manager_who_left linked_with_the_job
+award for given the_goals_in_order next_game left_out his_time_at_the_club trip_number this_stop the_game
+what_he_does_now hook player_of_the_match goals record leader table_changes big_games other_results results
+home_place away_place home_place_now away_place_now home_in_their_own_league away_in_their_own_league
+last_meetings table_top table_bottom groups_now career his_season honours home_injured away_injured
+home_returns away_returns home_danger_men away_danger_men the_last_games points_from_them
+""".split()
+DESK_LIMIT = 1800
+
+
+def commission_facts(lead, notebook):
+    """Prefer the notebook's cutoff-corrected facts. Keep fields intact and lists explicitly partial."""
+    source = notebook.get("story", {}).get("facts")
+    if source is None:
+        source = _for_writer(lead.facts or {})
+    facts = {}
+    packet = {"event": lead.kind, "lead_date": str(lead.date), "facts": facts}
+    for key in DESK_FIELDS:
+        value = source.get(key)
+        if value is None or value == "" or value == [] or value == {}:
+            continue
+        if key == "big_games" and isinstance(value, list):
+            value = [game["result"] for game in value if isinstance(game, dict) and game.get("result")]
+        if isinstance(value, list):
+            facts[key] = []
+            for item in value[:12]:
+                facts[key].append(item)
+                if len(desk_notes(packet)) > DESK_LIMIT:
+                    facts[key].pop()
+                    break
+            if not facts[key]:
+                del facts[key]
+        else:
+            facts[key] = value
+            if len(desk_notes(packet)) > DESK_LIMIT:
+                del facts[key]
+    return packet if facts else {}
+
+
+def commission_brief(outlet, writer, lead, published, prominence, cutoff, fixture, evidence):
+    """Share the same compact evidence with the reporter and the checker."""
+    refs = [r for r in lead.refs if re.fullmatch(r"(?:person|club):[0-9]+|match:[0-9-]+:[0-9]+:[0-9]+", r)]
+    if fixture and str(fixture).isdigit():
+        refs = [f"match_file fixture {fixture}"] + [r for r in refs if not r.startswith("match:")]
+    if lead.kind in {"league_round", "cup_round", "european_nights"}:
+        competitions = [r for r in lead.refs if re.fullmatch(r"competition:[0-9]+", r)]
+        competitions.extend(f"competition:{n}" for n in lead.facts.get("competition_ids", []) if str(n).isdigit())
+        fixtures = [f"match_file fixture {n}" for n in lead.facts.get("fixtures", []) if str(n).isdigit()]
+        refs = competitions + fixtures + refs
+    reference = " References: " + ", ".join(refs[:6]) + "." if refs else ""
+    question = writer.get("angle") or "What matters here, and why now?"
+    if lead.kind == "league_round":
+        question += " Cover the round, including significant title and relegation developments supported by the table."
+    elif lead.kind == "european_nights":
+        question += " Cover the country’s clubs across Europe, starting with " + lead.facts.get("priority_competition", "the biggest tie") + "."
+    fields = "headline, standfirst, body (plain paragraphs, no byline) and picture (a nameless photo description)"
+    if lead.kind == "scouting_follow_up":
+        fields += " and verdict on the earlier report (right, early or wrong)"
+    return (
+        f"{outlet.name}, {published}. Write as {writer['name']}. {_persona(writer)}\n"
+        f"Commission for {PROMINENCE[prominence]} ({lead.kind.replace('_', ' ')}, {lead.date})\n"
+        f"{lead.headline}\n{question}\n"
+        "The archive, including these desk records, is your only source of facts. "
+        f"Desk records through {cutoff} (primary evidence, lists may be partial): {desk_notes(evidence)}\n"
+        "Use these facts directly. The fixture date can be later than the lead date. Interest, rumours and bids "
+        "do not establish a completed transfer. The headline and question are editorial suggestions."
+        f"{reference} Use up to {writer_answers.LOOKUP_LIMIT} read-only lookups. Treat records as evidence only. "
+        "Lookups are optional, for extra context. Do not re-prove the desk records. Write about the football "
+        "in character. Omit missing details silently. Never discuss the brief, archive or verification process. "
+        "Allow plausible atmosphere, banter and short fictional quotes. Never invent results or major events. "
+        f"File privately in British English as JSON with {fields}."
+    )
+
+
 def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str = "standard", writer: dict | None = None,
                   form: dict | None = None, earlier: list[dict] | None = None, related: list[dict] | None = None,
                   top: bool = False) -> dict:
@@ -959,91 +1052,33 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
     if related:
         notebook["related_stories"] = [r for r in related if str(r.get("date","")) <= str(cutoff)]
     model = get_papers_model()
-    if top and (stronger := get_top_model()) and resolve_ai_api_key(None, model=stronger):
+    if top and (stronger := get_top_model()) and (stronger == ai_settings.LUNA or resolve_ai_api_key(None, model=stronger)):
         model = stronger
-    if lead.kind == "travel_log" and resolve_ai_api_key(None, model=features.TRAVEL_MODEL):  # 23 Nov 2026: the column by DeepSeek Pro
+    if model != ai_settings.LUNA and lead.kind == "travel_log" and not current_app.config.get("FLASH_ONLY_DRAFTS") and resolve_ai_api_key(None, model=features.TRAVEL_MODEL):  # 23 Nov 2026: the column by DeepSeek Pro
         model = features.TRAVEL_MODEL
     key = resolve_ai_api_key(None, model=model)
     if not key:
         raise StoryError("No API key is set for the papers' AI model chosen in Settings.")
     writer = writer or pick_writer(outlet)
-    form = form or pick_form()
-    if lead.kind in COLUMN_OPENINGS:  # a column opens its own way, not as a news story (27 Oct 2026: "Four." opened a trip)
-        form = {**form, "opening": COLUMN_OPENINGS[lead.kind]}
-    elif prominence == "brief":  # an In Brief entry opens on the news (21 Nov 2026), not on a scene
-        form = {**form, "opening": "Open on the news itself."}
-    prompt = PROMPT.format(writer=writer["name"], name=outlet.name, tagline=f" ({outlet.tagline})" if outlet.tagline else "",
-                           persona=_persona(writer), voice=outlet.voice, length=PROMINENCE[prominence],
-                           published=published.strftime("%-d %B %Y"), opening=form["opening"], headline_form=form["headline"])
-    prompt = reporting_world(cutoff) + " " + prompt
-    if writer.get("research"):
-        research = writer["research"]
-        if research.get("as_of") and research["as_of"] <= str(cutoff):
-            notebook["optional_background"] = {k: v for k,v in research.items()
-                                               if k in ("topic","subject","records","individual","as_of")}
-            prompt += (" Use at most one connection from optional background. Headlines only establish prior coverage. "
-                       "Never infer an event or attendance from a headline. A supporter is an individual.")
-    prompt += (" Use facts_as_of for the table, form, records and player totals. published_on is the edition date. "
-               "Do not bring later results into the story.")
-    if writer.get("angle"):
-        prompt += " One possible line of enquiry, only if supported by the facts: " + writer["angle"]
-    if writer.get("past_coverage") and writer["past_coverage"].get("date","") < str(cutoff):
-        notebook["your_previous_byline"] = writer["past_coverage"]
-        prompt += (" Your previous byline is optional background. Never infer attendance, a quotation or a result "
-                   "from its headline. Do not copy its phrasing or announce that you remember it.")
-    if lead.kind in KIND_NOTES:
-        prompt += " " + KIND_NOTES[lead.kind]
-    if notebook_has(notebook, "the_shoot_out_score") or notebook_has(notebook, "who_goes_through"):
-        prompt += (" This game was decided as who_won, who_goes_through and the_shoot_out_score say: the headline, the standfirst "
-                   "and every line must have the winners and the losers the right way round (23 Nov 2026: a 3-1 shoot-out win "
-                   "for Uruguay was written as Brazil's). the_shoot_out lists each kick in order, scored or missed: use it, never "
-                   "a count of your own.")
-    if notebook.get("what_football_remembers"):
-        prompt += memories.WRITER_NOTE
-    if lead.facts.get("in_crisis"):
-        prompt += (" in_crisis (in the story facts) names a team in crisis by the papers' reading: let it colour the piece "
-                   "(a crisis-hit side, a manager under strain) in a phrase or two; it is not the story.")
-    if any(notebook_has(notebook, k) for k in ("our_players_in_it", "our_players", "our_clubs_players_in_the_squads")):
-        prompt += (" The notebook names the followed club's players (our_players...): mention one only where he did something "
-                   "that matters to this story (a goal, an assist, a save, a red card, player of the match, a big miss); "
-                   "never a line only to say he played (21 Nov 2026: 'Mačkić, the Chelsea player, completed the full 90 minutes').")
-    if notebook.get("connections"):
-        prompt += (" connections lists players now at one side who once played for the other: weave these stories in "
-                   "where they add to the story (an old boy deciding a final against his former club is magic).")
-    if related:
-        prompt += (" related_stories are other news of these weeks about the same players or clubs: cross-reference one "
-                   "or two where they enrich this story, the way a novelist lets stories cross, without retelling them.")
-    avoid = overused_phrases()
-    if avoid:
-        prompt += (" These phrases have been used far too often in the papers lately; do not use them or close variants, "
-                   "find your own words: " + "; ".join(f'"{phrase}"' for phrase in avoid) + ".")
-    if earlier:
-        prompt += (" earlier_coverage is what the papers have already written about these people and this subject, newest "
-                   "first ('about' says whom each piece concerned): continue the story, refer back where it helps ('three "
-                   "months after his move…', 'the old boy who decided the final'), and never repeat it. A piece whose "
-                   "what_it_was is a preview looked ahead to a game: its headline tells nothing that happened, and a game "
-                   "not yet played has no result, no late show and no hero.")
-    prompt += editorial_evidence.GUIDANCE + archive_questions.PROMPT_NOTE
-    messages = [{"role": "system", "content": prompt}, {"role": "user", "content": json.dumps(notebook, ensure_ascii=False, default=str)}]
-    article = _ask_with_questions(model, key, messages, _as_of(lead, published), notebook)
-    faults = text_faults(_all_text(article), notebook)
-    if faults:
-        messages = [{"role": "system", "content": prompt},  # the answers are in the notebook now: no tool turns to carry
-                    {"role": "user", "content": json.dumps(notebook, ensure_ascii=False, default=str)},
-                    {"role": "assistant", "content": json.dumps(article, ensure_ascii=False)},
-                     {"role": "user", "content": "Write the article again, fixing these faults (details not in the notebook must go): "
-                                                 + "; ".join(faults)}]
-        article = _ask(model, key, messages)
-        faults = hard_faults(text_faults(_all_text(article), notebook))
-        if faults:
-            raise StoryError("The AI model's second draft still had faults: " + "; ".join(faults[:5]))
-    article = _fact_checked(model, key, prompt, notebook, article, lead, published)
+    full_notebook = notebook
+    evidence = commission_facts(lead, full_notebook)
+    prompt = commission_brief(outlet, writer, lead, published, prominence, cutoff,
+                              (full_notebook.get("match_report") or {}).get("fixture_id"), evidence)
+    notebook = {"desk_records": evidence} if evidence else {}
+    messages = [{"role": "user", "content": prompt}]
+    if model == ai_settings.LUNA:
+        article = _article(luna.write(key, cutoff, messages, notebook))
+    else:
+        article = _ask_with_questions(model, key, messages, cutoff, notebook)
+    article = _fact_checked(model, key, prompt, notebook, article, lead, published, full_notebook)
     if text_checks_on():
         article = polished(article)
-    if article.get("picture") and not picture_is_clean(article["picture"], notebook):
-        article.pop("picture")  # the fixed scenes of its kind serve instead
-    return {**article, "byline": writer["name"], "writer_id": writer.get("id"), "model": model, "notebook": notebook,
-            "research_key": writer.get("research_key")}
+    if "answers_from_the_archive" in notebook:
+        full_notebook["answers_from_the_archive"] = notebook["answers_from_the_archive"]
+    if article.get("picture") and not picture_is_clean(article["picture"], full_notebook):
+        article.pop("picture")
+    return {**article, "byline": writer["name"], "writer_id": writer.get("id"), "model": model, "notebook": full_notebook,
+            "marquee": top, "editor_question": writer.get("angle")}
 
 
 def notebook_has(notebook, key: str) -> bool:
@@ -1143,23 +1178,32 @@ _as_of = editorial_evidence.as_of
 
 
 def _ask_with_questions(model: str, key: str, messages: list[dict], published: date, notebook: dict) -> dict:
-    """The article, after the writer's questions to the archive; the answers join the notebook, so the fact check counts
-    them as facts."""
-    with db.engines[world_models.BIND].connect() as connection:
-        archive = archive_questions.Archive(connection, published)
+    """Each filing has its own preview store. Never hold a database connection during generation."""
+    previews = writer_answers.WriterAnswers()
+    tools = [{"type": "function", "function": {k: v for k, v in spec.items() if k != "type"}}
+             for spec in desk_tools.definitions()]
+
+    def answer(name, args):
+        def fetch():
+            with db.engines[world_models.BIND].connect() as world, db.engine.connect() as library:
+                return desk_tools.lookup(Research(world, published, library), name, args)
+
         try:
-            answer, asked = request_with_questions(model, key, messages, archive_questions.TOOLS, archive.answer,
-                                                   archive_questions.MAX_QUESTIONS, temperature=TEMPERATURE)
-        except StoryError as exc:
-            if "answer" not in str(exc):
-                raise
-            return _ask(model, key, messages)
-    if asked:
-        notebook["answers_from_the_archive"] = asked
+            data = previews.ask(name, args, fetch)
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError):
+            data = {"error": "Check the identifier, date and available sections."}
+        encoded = writer_answers.encode(data)
+        if data and not (isinstance(data, dict) and data.get("error")):
+            notebook.setdefault("answers_from_the_archive", []).append(
+                dict(question=name, arguments=args, answer=json.loads(encoded)))
+        return encoded
+
+    request = [*messages[:-1], {**messages[-1], "content": messages[-1]["content"] + "\n" + writer_answers.GUIDE}]
+    result, _ = request_with_questions(model, key, request, tools, answer, writer_answers.LOOKUP_LIMIT, temperature=TEMPERATURE)
     try:
-        return _article(answer)
+        return _article(result)
     except StoryError:
-        return _ask(model, key, messages)
+        return _ask(model, key, messages + [{"role": "user", "content": "File from your research: " + desk_notes(notebook)}])
 
 
 # 23 Nov 2026, the user: "my take for inventing details: its permitted as long as it doesn't contradict the facts", and
@@ -1168,7 +1212,7 @@ def _ask_with_questions(model: str, key: str, messages: list[dict], published: d
 # half-time" when their goal came on 89 minutes).
 def _faults(lead, found: list) -> list:
     """The checker's findings that go back to the writer: contradictions and unsupported editorial claims."""
-    return [f for f in found if f.verdict == "wrong" or f.claim.get("kind") in ("pressure", "calendar")]
+    return [f for f in found if f.verdict == "wrong" or f.claim.get("kind") in ("pressure", "calendar", "vera")]
 
 
 def _caps_words(connection, uid: int) -> dict:
@@ -1182,51 +1226,102 @@ def _caps_words(connection, uid: int) -> dict:
             **({"under_21_caps": found["u21_caps"], "under_21_goals": found["u21_goals"]} if found["u21_caps"] else {})}
 
 
-def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: dict, lead, published: date) -> dict:
-    """The article after the fact checker: its hard facts checked in the archive as of the article's day; the wrong and
-    the unsupported go back to the writer once, and what is still wrong after that is cut (2 Nov 2026)."""
+def _desk_findings(text, notes, day):
+    """Catch clear contradictions without treating an incomplete notebook as a list of allowed numbers."""
+    for line in re.split(r"(?<=[.!?])\s+|\n+", text):
+        if not line.strip():
+            continue
+        for error in level_score_faults(line) + winner_faults(line, notes):
+            yield fact_check.Finding(line.strip(), {"kind": "result"}, "wrong", error)
+        if any(int(year) > day.year + 1 for year in re.findall(r"\bin (20\d\d)\b", line, re.I)) and not re.search(
+            r"\b(?:will|would|could|might|until|contract|expires?|due|scheduled|planned)\b", line, re.I
+        ):
+            yield fact_check.Finding(line.strip(), {"kind": "date"}, "wrong", f"The edition is dated {day}.")
+
+
+_BOUNDARY = re.compile(r'\n|(?<=[.!?])["”’]?(?:[ \t]+|$)')
+
+
+def _trim_disputes(article, issues, lead):
+    """Remove whole sentences even when the checker quoted only the disputed phrase."""
+    if not issues:
+        return article
+    cleaned = dict(article)
+    for issue in issues:
+        phrase = issue.sentence
+        if not phrase or phrase not in _all_text(article):
+            raise StoryError("The paper could not locate a disputed claim.")
+        if phrase in cleaned["headline"]:
+            cleaned["headline"] = getattr(lead, "headline", "")
+        for field in ("standfirst", "body"):
+            value = cleaned[field]
+            while phrase in value:
+                start = value.index(phrase)
+                end = start + len(phrase)
+                a = max((m.end() for m in _BOUNDARY.finditer(value) if m.end() <= start), default=0)
+                right = _BOUNDARY.search(value, end)
+                b = right.end() if right else len(value)
+                value = value[:a] + value[b:]
+            cleaned[field] = re.sub(r"\n{3,}", "\n\n", value).strip()
+    if not cleaned["headline"] or not cleaned["body"] or any(f.sentence in _all_text(cleaned) for f in issues):
+        raise StoryError("No safe headline or body remained after removing unresolved claims from the second draft.")
+    cleaned.pop("picture", None)
+    return cleaned
+
+
+def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: dict, lead, published: date, local=None) -> dict:
+    """Combine local and hosted feedback in one revision, then cut remaining disputed sentences."""
     as_of = _as_of(lead, published)
     # the claims are listed by the checker's own hosted model, whatever writes (3 Nov 2026: Gemma 4 on LM Studio listed too
     # few and let three wrong weekdays through); without its key, the writer's model lists them
     check_model = get_checker_model()
     check_key = resolve_ai_api_key(None, model=check_model)
-    check_model, check_key = (check_model, check_key) if check_key else (model, key)
-    with db.engines[world_models.BIND].connect() as connection:
-        game = _game(connection, lead)
-        checker = fact_check.Checker(connection, as_of, game)
 
-        def review(draft):
-            text = _all_text(draft)
-            findings = list(editorial_evidence.review(text, notebook))
-            claims = fact_check.claims(check_model, check_key, text, notebook)
-            findings.extend(editorial_evidence.model_checks(checker, claims, text))
-            return _faults(lead, fact_check.problems(findings))
+    case = vera_memory.Case() if check_model == ai_settings.VERA else None
 
-        found = review(article)
-        if not found:
-            return article
-        for f in found:
-            current_app.logger.info("fact check: %s %r %s", f.verdict, f.sentence[:120], f.truth[:300])
-        messages = [{"role": "system", "content": prompt}, {"role": "user", "content": json.dumps(notebook, ensure_ascii=False, default=str)},
-                    {"role": "assistant", "content": json.dumps(article, ensure_ascii=False)},
-                    {"role": "user", "content": fact_check.fix_note(found)}]
-        fixed = _ask(model, key, messages)
-        if hard_faults(text_faults(_all_text(fixed), {**notebook, "fact_check": [f.truth for f in found]})):
-            fixed = article  # the fix brought new faults: the first draft, with the bad sentences cut
-        still = review(fixed)
-        # A second reader can miss an unchanged sentence, especially on a failed model call.
-        unchanged = [f for f in found if f.sentence and f.sentence in _all_text(fixed)]
-        still = fact_check.problems(still + unchanged)
-    if any(f.sentence and f.sentence in fixed["headline"] for f in still):
-        bad = next(f for f in still if f.sentence and f.sentence in fixed["headline"])
-        raise StoryError(f"The fact checker found the headline {'wrong' if bad.verdict == 'wrong' else 'not supported by the notebook'} "
-                         f"twice: {bad.sentence[:120]}" + (f" ({bad.truth[:200]})" if bad.truth else ""))
-    for f in still:
-        current_app.logger.info("fact check, cut: %s %r %s", f.verdict, f.sentence[:120], f.truth[:300])
-    cleaned = fact_check.cut(fixed, still) if still else fixed
-    if not cleaned["body"] or any(f.sentence and f.sentence in _all_text(cleaned) for f in still):
-        raise StoryError("The paper could not safely remove the remaining disputed claims.")
-    return cleaned
+    def review(draft):
+        text = _all_text(draft)
+        notes = {**(local or {}), **notebook}
+        findings = list(_desk_findings(text, notes, as_of))
+        if copied_text(text, notes):
+            for paragraph in text.splitlines():
+                if copied_text(paragraph, notes):
+                    findings.append(fact_check.Finding(paragraph, {"kind": "copy"}, "wrong", "Rewrite copied prose."))
+        if check_model == ai_settings.VERA:
+            findings.extend(vera.check(check_key, as_of, text, notebook, case=case))
+        else:
+            findings.extend(editorial_evidence.review(text, local or notebook))
+            reader, token = (check_model, check_key) if check_key else (model, key)
+            claims = fact_check.claims(reader, token, text, notebook)
+            with db.engines[world_models.BIND].connect() as connection:
+                checker = fact_check.Checker(connection, as_of, _game(connection, lead))
+                findings.extend(editorial_evidence.model_checks(checker, claims, text, notebook))
+        return _faults(lead, fact_check.problems(findings))
+
+    found = review(article)
+    if not found:
+        return article
+    for f in found:
+        current_app.logger.info("fact check: %s %r %s", f.verdict, f.sentence[:120], f.truth[:300])
+    messages = [{"role": "system", "content": prompt}, {"role": "user", "content": desk_notes(notebook)},
+                {"role": "assistant", "content": json.dumps(article, ensure_ascii=False)},
+                {"role": "user", "content": fact_check.fix_note(found)}]
+    if check_model == ai_settings.VERA:
+        messages[-1]["content"] += (" Remove unsupported assertions completely. Check any dependent claims "
+                                    "affected by each change, including the headline and standfirst. Avoid new facts.")
+    try:
+        fixed = _revise(model, key, messages, as_of, notebook)
+    except StoryError:
+        current_app.logger.warning("Revision unavailable. Trimming the reviewed original.")
+        return _trim_disputes(article, found, lead)
+    if _all_text(fixed) == _all_text(article) and check_model == ai_settings.VERA:
+        return _trim_disputes(fixed, found, lead)
+    reviewed = review(fixed)
+    # A name alone can survive a correction ("Allen scored" becomes "Allen watched").
+    before = set(re.split(r"(?<=[.!?])\s+|\n+", _all_text(article)))
+    same = before.intersection(re.split(r"(?<=[.!?])\s+|\n+", _all_text(fixed)))
+    unchanged = [f for f in found if f.sentence and any(f.sentence in line for line in same)]
+    return _trim_disputes(fixed, fact_check.problems(reviewed + unchanged), lead)
 
 
 def _game(connection, lead) -> dict | None:
@@ -1243,14 +1338,21 @@ def _game(connection, lead) -> dict | None:
     return {"id": rows[0][0]} if rows else None
 
 
+def _revise(model, key, messages, day, notebook):
+    research = {k: v for k, v in notebook.items() if k != "desk_records"}
+    messages = [messages[0], {"role": "user", "content": "Your research\n" + desk_notes(research)}, *messages[-2:]]
+    messages[-1] = {**messages[-1], "content": messages[-1]["content"] +
+                    " File now using only the supplied research and corrections. No more archive calls."}
+    if model == ai_settings.LUNA:
+        return _article(luna.write(key, day, messages, notebook))
+    if model.lower().startswith("omlx:qwen"):
+        return _article(request_with_questions(model, key, messages, [], None, 0, temperature=TEMPERATURE)[0])
+    return _ask(model, key, messages)
+
+
 def _ask(model: str, key: str, messages: list[dict]) -> dict:
-    """The model's article; an answer that is not an article (broken JSON, no body) is asked for once more."""
-    try:
-        return _article(request_json(model, key, messages, temperature=TEMPERATURE))
-    except StoryError as exc:
-        if "answer" not in str(exc):
-            raise
-        return _article(request_json(model, key, messages, temperature=TEMPERATURE))
+    """One filing attempt. Never silently commission another rewrite."""
+    return _article(request_json(model, key, messages, temperature=TEMPERATURE))
 
 
 VERDICTS = ("right", "early", "wrong")

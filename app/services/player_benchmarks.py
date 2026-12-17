@@ -223,7 +223,7 @@ def leaders(c, day, position="all", profile=None, league=0, days=180, minimum=45
     pools = ",".join(f":l{i}" for i in range(len(ids))) or "null"
     args.update({f"l{i}": v for i, v in enumerate(ids)})
     if profile == "role":
-        from app.services.role_ratings import board, combine, season_averages, snapshots
+        from app.services.role_ratings import board, combine, evidence_scope, season_averages, snapshots
 
         records = snapshots(c, day - timedelta(days=366), day)
 
@@ -254,7 +254,10 @@ def leaders(c, day, position="all", profile=None, league=0, days=180, minimum=45
         data["fm_pool"] = primary["total"]
         ranks = {(r["uid"], r["team"], r["league_id"]): r["rank"] for r in primary["rows"]}
         for r in data["rows"] + data["provisional"]:
+            evidence_scope(r)
             r["fm_rank"] = ranks.get((r["uid"], r["team"], r["league_id"]))
+        for subset in (data["rows"], data["provisional"]):
+            subset.sort(key=lambda r: r["fm_rank"] or float("inf"))
         return data
     codes = POSITIONS[position][1]
     places = ",".join(f":p{i}" for i in range(len(codes)))

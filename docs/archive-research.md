@@ -1,5 +1,7 @@
 # Researching a match from the scoreline
 
+For current newspaper limits use [the installed workflow](release-2026-12-17.md#reporting-and-the-assigning-desk) and [commission evidence](#newspaper-commission-and-reporting-evidence--17-december-2026). Private runners below have independent budgets and can incur separate charges.
+
 [Shared archive tools](../app/services/archive_research.py) support an unpublished writing trial. The trial leaves edition production, the background writer and the retrospective audit alone. Agents can use the tools independently of any model.
 
 ## Start a session
@@ -225,7 +227,7 @@ desk.answer("rankings", {"position": "striker", "profile": "support", "subject":
 desk.answer("player_rates", {"subject": "person:2002434232", "since": "2064-07-01"})
 ```
 
-The example IDs and date belong to the reference career. Omit subject for discovery. A subject filters after ranking. Pass the next offset for later pages. With the default profile, cite `rank`, `pool`, `season_average`, `rated_appearances` and `minutes`. With `profile="role"`, `rank` describes the diagnostic comparison and `fm_rank` refers back to the primary pool. Check the source of the average, assignment minutes, covered minutes, peer scope and sample size before citing a percentile. A role or duty filter without a profile requests role analysis.
+The example IDs and date belong to the reference career. Omit subject for discovery. A subject filters after ranking. Pass the next offset for later pages. With the default profile, cite `rank`, `pool`, `season_average`, `rated_appearances` and `minutes`. With `profile="role"` the only rank is `fm_rank` from the primary pool. Report `minutes` out of `season_minutes`. Use `covered_minutes` for each measure. Only measures in `season_measures` can support season claims. If `season_claim_allowed` is false or the denominator is unknown, describe only the observed sample. Check the source of the average, assignment minutes, covered minutes, peer scope and sample size before citing a percentile. A role or duty filter without a profile requests role analysis.
 
 ### Position-wide profiles
 
@@ -292,7 +294,7 @@ The match step checks the captured file digest, date, opponents and each playing
 
 ### Player ratings by assignment
 
-Select **Role analysis** or ask for `profile="role"`. Each club, competition, position group, role and matching opening duty has a separate sample. Include starters at their opening position and substitutes at their recorded final position. A missing duty stays unknown. An absent role excludes the appearance. The reported minutes describe the appearance associated with that assignment, with no inference about the exact minute of a tactical switch.
+Select **Role analysis** or ask for `profile="role"`. Each club, competition, position group, role and matching opening duty has a separate sample. Include starters at their opening position and substitutes at their recorded final position. A missing duty stays unknown unless FM24 allows exactly one duty for the role. The raw plan stays unchanged. An absent role excludes the appearance. The reported minutes describe the appearance associated with that assignment, with no inference about the exact minute of a tactical switch.
 
 The role and duty determine the measures. Advanced forwards emphasise finishing, conversion and on-target output. No dribbling requirement applies. A supporting Complete Forward is also assessed for creation and link play. For keepers the measure is the expected goals gap per 100 measured on-target attempts. Workload alone earns no points.
 
@@ -302,8 +304,79 @@ Start with role and opening duty, then broaden the reference to the role across 
 
 ### Combined scores and the season comparison
 
-Weight each scored assignment by its minutes and divide by all scored minutes for the same player, club and league. Apply the minutes minimum after combining. All positions includes positional switches. Filters narrow assignments before combining. Keepers require 20 measured shots in aggregate for this diagnostic. Neither that requirement nor the composite changes FM season rank.
+Role analysis returns evidence in FM order. There is no role leaderboard. To inspect an optional single-role score, specify a role such as `desk.answer("rankings", {"league": 11, "role": "Advanced Forward"})`. The score requires 450 scored minutes in that one role at the same club and league, even when the selection minimum is lower. Duties within the selected role contribute by measured minutes. There is no score across different roles. Keeper assignments below 20 measured on-target attempts show shots faced, goals conceded and xG on target without a gap percentile or score.
+
+The duty field combines evidence. The opening duty and its minutes refer only to recorded plans. Fixed-duty minutes are derived separately. Unknown duties form a separate sample and the reference for that sample starts with the role across duties. Do not describe a fixed duty as a recovered tactical instruction.
+
+The 90% rule applies to exact minute counts before rounding. Mixed seasons and missing denominators fail the check. It applies to statements based on tactical evidence. A verified FM season fact, such as a league average, is independently reportable. These are instructions and structured evidence for the reporter. There is no automatic check of every sentence in a finished article.
 
 Verified averages take priority. Where no verified record is available the role view alone can show a marked estimate from reports rounded to tenths, omitting substitute appearances below 15 minutes. In the first English top-ten check this approximation matched eight displayed averages and missed two by 0.01. The verified board subsequently matched all ten. The separate historical season table retains its own aggregation conventions.
 
 Live sync refreshes current season totals when match players arrive and logs displaced rows for Undo. The optional capture worker fills missing roles from verified recent lineups. Incomplete evidence leaves roles blank.
+
+### Private editorial lessons · 16 December 2026
+
+In a named research trial with `--investigate`, the reporter journal now recalls editor-approved methods across clubs. The private output lists `lesson_codes`. These codes select fixed guidance for research, record selection and writing. The independent editor and the questions journal do not receive the guidance as evidence. This does not train a model or change edition production.
+
+After a reviewed assignment, use `journal_for(archive, writer_id).teach(day, fixture_id, codes)` with the assignment date and reviewed codes from `reporters_journal.LESSONS`. Only later reporting days see them. Repeated entries have no additional effect. The separate lessons table contains codes and provenance only. Drafts cannot add instructions. The three Manchester codes are `reconcile`, `missing` and `coverage`.
+
+Paco Esteve (21) received all three for fixture 1561425 on 6 December 2064. The Rotherham test used an open player brief, fixture 1561430 as background and the 9 December research cutoff for the FM snapshot. The ordinary match trial uses the fixture date. In this trial the lessons reached both research and filing. The writer got the season line right but missed the early concentration of assists, reversed two dates and reported eighth as second. Hold the draft. The guidance is advisory and this single trial cannot establish a learning effect.
+
+### Luna’s open morning conference
+
+The optional [Luna runner](../scripts/luna.py) connects a saved OpenAI agent to dated archive queries. It uses the OpenAI project key stored in FM Club Archive. Install the optional dependency with `.venv/bin/python -m pip install openai==3.71.0`. Run from the repository root. Supply the actual agent ID, an ISO in-game date and a new private output directory.
+
+```sh
+PYTHONPATH=. .venv/bin/python scripts/luna.py "$ARCHIVE" "$LUNA_ID" "$DAY" "$OUTPUT"
+```
+
+Use `--connect` once for a Luna definition with no tools. This persists the function descriptions. The runner must be active to answer queries. Each invocation starts a new session. To carry over leads, add `--previous path/to/desk-note.md` with the earlier desk note from the same save. No scheduled jobs or newspaper publication occur.
+
+The first input consists of an open invitation, date, limits and a seven-day index of competitions with completed fixtures. There is no anchor fixture. The agent may make up to 36 read-only requests. Results can span up to 366 days and player appearances include competition identifiers. Requested records and any previous note are sent to the configured OpenAI project. The local output contains the brief, private research log, session reference and original dispatch. Keep these out of source control. The agent has no shell, public web search, raw database access or write tools.
+
+### Margot Vale’s independent review
+
+Use the same runner with Margot Vale’s saved agent ID and the original draft. Add `--connect` once if her agent has no tools.
+
+```sh
+PYTHONPATH=. .venv/bin/python scripts/luna.py "$ARCHIVE" "$MARGOT_ID" "$DAY" "$OUTPUT" --review "$DRAFT"
+```
+
+Each review opens a fresh session with the edition date, neutral instructions and the draft text. The runner omits the competition index and rejects `--previous`. Margot can request up to 36 archive lookups. The draft and requested records go to the configured OpenAI project. The local folder holds her private `review.md`, the exact brief, session reference, any research log and available token usage. The runner neither forwards feedback to the reporter nor publishes the draft.
+
+### Vera Sokolov in Settings → Fact checker
+
+The selection `agent:vera-sokolov` is per archive. It resolves the unique saved Vera Sokolov agent in the configured OpenAI project. The ordinary GPT-6 Luna option still runs the original model-based checker. The writer, editor and top-story choices are independent.
+
+Each initial newspaper check sends the draft, selected desk records, the reporter’s answers and requested evidence to OpenAI in a new paid session. The app answers up to four read-only lookups per session through the shared newsroom tools at the story cutoff. A revised draft can require another session. The saved agent has no background access to the files. Generated biographies are secondary reporting.
+
+Vera checks results, scorers, venues, competition outcomes, completed moves and other consequential events. Local and hosted findings go back together once. If the writer returns unchanged copy, the desk uses the original findings. Changed copy gets one more review. The desk cuts unresolved sentences and uses the original lead headline if needed. Empty or unsafe copy and failed checks remain subject to the normal hold and national bulletin rules.
+
+Each assignment keeps a private evidence list in memory for one revision. The first review receives the assignment’s compact evidence notebook. Later sessions get the numbered draft with edits and neighbouring paragraphs marked, plus up to 80 cited findings and disputes. Check changed meanings and new assertions. Local checks still read the entire article. The case expires when the assignment finishes. A changed world file, WAL or cutoff triggers a full review. The in-process cache shares up to 256 game record answers (competition index, results, table and match files) by world snapshot, date and exact request. It saves database work. Returning a cached answer to an agent still consumes input tokens.
+
+Allow harmless fictional colour, including short quotes without transcripts. Verify material facts inside the colour. Form totals can provide context. Minor statistical differences, timing trivia, appearances and games remaining should never trigger a rewrite. Archive biographies and other non-newspaper texts retain their own checks.
+
+
+Use `inspect` with a club ID and `schedule` for the next 40 fixtures recorded by the cutoff. The reply omits all future scores. Use `meetings:OTHER_NUMERIC_ID` for the latest 40 completed meetings through the cutoff, including that day. Both lists are paginated. An absent fixture can reflect incomplete coverage.
+
+Vera is no longer asked to audit day intervals. A unique case-insensitive match can restore the original wording. A missing or ambiguous quote triggers one targeted repair session for the defective items. Valid items stay in the review. Failed repairs hold the story. Each new session may incur charges.
+
+The 11 December 2064 private trial used the original excerpts and evidence in a fresh session. Vera found Formicola’s goal in fixture 1561898 and Bragança Paulista in the biography for club 317. The biography alone cannot independently establish the town. A separate automated draft exposed a date subtraction error, covered by the fixture-pair check and tests/test_vera.py.
+
+### Margot Vale as assigning editor
+
+Settings → Editor → Margot Vale selects the saved agent in the OpenAI project for this archive. One paid session covers the cycle when pitches are available. The archive finds leads first, filters by beat and previous coverage, and offers up to 60 eligible pitches per paper plus required stories. Margot can investigate with six read-only lookups, order each paper, choose full stories or briefs, nominate the priority stories and give reporters questions. The first 24 pitches per paper carry fuller context.
+
+The archive checks story ownership, duplicates, space, and required coverage. It preserves specialist columns and uses the existing staff rotation when a writer is unavailable. The angle enters the writing prompt as a question to verify. Invalid, duplicate or wrong-paper selections are skipped individually. Valid assignments, angles and eligible top picks survive. A missing paper or one with only invalid choices uses its points picks, subject to normal space and ownership rules. An explicitly empty list still allows mandatory coverage. If no assignments survive or the meeting fails, the existing points plan takes over. Writing and fact-checking remain independent settings. A private trial for 11 December 2064 is recorded in Newsroom trial/2064-12-11/Margot-desk.
+
+### Newspaper commission and reporting evidence · 17 December 2026
+
+Every newspaper assignment now starts with the paper, date, assigned personality, headline, reporting question, length and filing format. Up to six lookup identifiers point to dated records. Regular stories and marquee stories retain the question for rewrites. Fixed columnists keep their voice. If the editor supplies no question the reporter uses a standing editorial question.
+
+Writers and Vera receive the same dated desk records, including on correction. The archive selects structured facts from the lead after applying the story cutoff. The limit is 1,800 characters with up to 12 complete entries per list. Lists may be partial. A scheduled fixture can be later than the cutoff. Interest, rumours, bids and completed transfers retain their distinct meanings. A headline or reporting question alone is not evidence. The reporter omits missing background silently. Vera only challenges a supplied fact with comparable evidence.
+
+The writer gets up to four optional read-only lookups per story, with no new research during corrections. Replies over 500 characters use previews with detail documents or pagination. The full notebook, earlier articles, background notes and memories stay off the initial prompt. Local checks retain the notebook. Vera also receives the draft and the reporter’s own answers. Corrections return the latest draft, targeted feedback and that reporter’s research. Qwen on oMLX uses a 2,048-token thinking budget for newspaper research. A provider rejecting research tools stops the request.
+
+Compare positions before the matchday and at the reporting cutoff only when the team played one more game. Crisis counts cover competitive games across competitions. Report a competition split only after matching every dated score to an unambiguous fixture. Revision sessions carry fixture identifiers, replay goals and relevant chances alongside prior findings. A summary with no assist detail cannot disprove a recorded cross.
+
+The private two-story trial used the saved agents in The English Daily. See Newsroom trial/2064-12-11/Newsroom-four/comparison.html for the articles, counts and timing assumptions. The additional revision check used the same first Cluj revision after the evidence fix. That private check covered one revision. A separate [production cycle](release-2026-12-17.md#what-happened-on-17-december) subsequently filed 23 articles.
