@@ -386,7 +386,7 @@ def news_tier(lead: Lead) -> int:
     if lead.kind in MATCH_KINDS:
         return 1
     if lead.kind in PREVIEW_KINDS:
-        big = lead.kind != "preview" or (lead.interest or 0) >= BIG_GAME
+        big = lead.kind != "preview" or (lead.reach or 0) >= BIG_GAME
         return 1 if big else 4
     if lead.kind in EDITORIAL_KINDS or lead.kind in TRANSFER_TIER:
         return 2
@@ -396,12 +396,12 @@ def news_tier(lead: Lead) -> int:
 def cared_about(lead: Lead, outlet: Outlet) -> bool:
     """Whether the living world would care to read this story in this paper (WORLD_FLOOR, NATION_FLOOR)."""
     beats = set(outlet.beats)
-    if lead.interest is None or "home" in lead.beats or lead.kind in COLUMN_KINDS or lead.kind == "supporter_view" \
+    if (lead.interest is None and lead.reach is None) or "home" in lead.beats or lead.kind in COLUMN_KINDS or lead.kind == "supporter_view" \
             or beats & {"history", "young"} or any(is_tournament_beat(b) for b in beats):
         return True
     if any(b.startswith("nation:") for b in beats):
-        return news_tier(lead) == 1 or lead.interest >= NATION_FLOOR
-    return lead.interest >= WORLD_FLOOR
+        return news_tier(lead) == 1 or (lead.interest or 0) >= NATION_FLOOR
+    return (lead.reach or 0) >= WORLD_FLOOR
 
 
 def news_paper(outlet: Outlet) -> bool:

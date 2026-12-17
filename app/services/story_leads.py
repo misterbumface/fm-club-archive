@@ -86,7 +86,8 @@ class Lead:
     outlet_id: int | None = None  # a story for one paper only (the report of a game that paper previewed)
 
     replay_ref: str | None = None  # optional editor selection for this paper only
-    interest: int | None = None  # how much the living world cares: the game's top reputation among its clubs and people
+    interest: int | None = None  # how much a nation's readers care: the top reputation of its clubs, its people's at home
+    reach: int | None = None  # how much the whole world cares: clubs weighted by their competition, people's world reputation
 
 
     @property
@@ -224,34 +225,71 @@ def find_leads(connection: Connection, since: date, until: date, followed: tuple
     unique: dict[str, Lead] = {}
     for lead in leads:
         unique.setdefault(lead.key, lead)
-    people = world_reputations(world, unique.values())
-    for lead in unique.values():
-        lead.interest = interest(lead, world.reputation, people)
+    rate(world, list(unique.values()))
     return list(unique.values())
 
 
-def world_reputations(world, leads) -> dict[int, int]:
-    """The game's world reputation (0-10 000) of the people the leads name."""
+# 17 Dec 2026, the user: "The EPL competition rep is 184, the CL is 200, while the Argentinian division is 158 ... These
+# things have to have weight." For the world papers a club counts for its reputation less COMPETITION_STEP for each point
+# its competition (the game's, or the club's league) is below 200: Chelsea 9,978 in a 184 league 9,338; Ferro 7,693 in
+# a 158 league 6,013; Barcelona-Liverpool in the Champions League keeps 8,917.
+COMPETITION_STEP = 40
+TOP_COMPETITION = 200
+
+
+def rate(world, leads: list[Lead]) -> None:
+    """Each lead's interest (a nation's readers) and reach (the whole world's)."""
     uids = {int(r[7:]) for lead in leads for r in lead.refs if r.startswith("person:") and r[7:].isdigit()}
-    if not uids:
-        return {}
-    return {r["fm_uid"]: r["reputation_world"] for r in world.rows(
-        f"select fm_uid, reputation_world from people where reputation_world > 0 and fm_uid in ({','.join(map(str, uids))})")}
+    people = {r["fm_uid"]: (r["reputation_home"], r["reputation_world"]) for r in world.rows(
+        f"select fm_uid, reputation_home, reputation_world from people where fm_uid in ({','.join(map(str, uids)) or '0'})")}
+    league = {}  # each club's league: the league it played most in over the last year
+    for r in world.rows("""select f.team, c.reputation from (select home_uid team, competition_uid comp from fixtures
+                           where date > :since union all select away_uid, competition_uid from fixtures where date > :since) f
+                           join competitions c on c.fm_uid = f.comp where c.scope = 'league' and c.reputation is not null
+                           group by f.team, f.comp order by count(*)""", since=str(world.until - timedelta(days=365))):
+        league[r["team"]] = r["reputation"]
+    games = {}
+    for lead in leads:
+        for ref in lead.refs:
+            parts = ref.split(":")
+            if parts[0] == "match" and len(parts) >= 4 and ref not in games:
+                row = world.rows("""select c.reputation from fixtures f join competitions c on c.fm_uid = f.competition_uid
+                                    where f.date like :d and f.home_uid = :h and f.away_uid = :a limit 1""",
+                                 d=f"{parts[1]}%", h=parts[2], a=parts[3])
+                games[ref] = row[0]["reputation"] if row else None
+    for lead in leads:
+        lead.interest, lead.reach = interest(lead, world.reputation, people, league, games)
 
 
-def interest(lead: Lead, clubs: dict[int, int], people: dict[int, int]) -> int | None:
-    """17 Dec 2026, the user: no "garbage articles nobody in the living world would care about". The top reputation among
-    the lead's clubs (a game's two sides) and people; None when it names none with a reputation (a competition's round)."""
-    found = []
+def interest(lead: Lead, clubs: dict, people: dict, league: dict, games: dict) -> tuple[int | None, int | None]:
+    """17 Dec 2026, the user: no "garbage articles nobody in the living world would care about". (interest, reach): the
+    top club reputation and people's home reputation; the clubs weighted by competition and people's world reputation.
+    None when the lead names no club or person (a competition's round); 0 when nobody it names has a reputation."""
+    home, world = [], []
+
+    def club(uid, competition):
+        rep = clubs.get(uid)
+        if rep:
+            home.append(rep)
+            world.append(rep - COMPETITION_STEP * (TOP_COMPETITION - (competition or league.get(uid) or TOP_COMPETITION)))
+
     for ref in lead.refs:
         parts = ref.split(":")
         if parts[0] == "club" and parts[1].isdigit():
-            found.append(clubs.get(int(parts[1])))
+            club(int(parts[1]), None)
         elif parts[0] == "match" and len(parts) >= 4:
-            found += [clubs.get(int(p)) for p in parts[2:4] if p.isdigit()]
+            for p in parts[2:4]:
+                if p.isdigit():
+                    club(int(p), games.get(ref))
         elif parts[0] == "person" and parts[1].isdigit():
-            found.append(people.get(int(parts[1])))
-    return max((v for v in found if v), default=None)
+            at_home, abroad = people.get(int(parts[1]), (None, None))
+            if at_home:
+                home.append(at_home)
+            if abroad:
+                world.append(abroad)
+    named = any(ref.split(":")[0] in ("club", "match", "person") for ref in lead.refs)
+    nothing = 0 if named else None  # a retired player has no reputation left: known to nobody, not unknown
+    return max(home, default=nothing), max(world, default=nothing)
 
 
 def refresh_positions(connection: Connection, lead: Lead, until: date) -> None:

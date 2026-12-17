@@ -593,7 +593,7 @@ def test_match_stories_come_first_and_nobody_cared_about_stories_are_left_out(ap
 
     def lead(kind, score, beats, key, interest):
         found = _lead(kind, score, beats, key)
-        found.interest = interest
+        found.interest = found.reach = interest
         return found
 
     report, column = lead("club_report", 40, {"world"}, 1, 9000), lead("pundit_column", 60, {"world"}, 2, 9000)
@@ -612,3 +612,21 @@ def test_match_stories_come_first_and_nobody_cared_about_stories_are_left_out(ap
     assert editions.cared_about(lead("european_nights", 50, {"world"}, 12, None), world_soccer)  # a round names no club
     plans = editions.plan_editions([lead("derby", 300, {"world"}, 13, 6000), lead("derby", 200, {"world"}, 14, 9978)], [world_soccer], {})
     assert [x.interest for x, _ in plans[0].items] == [9978]  # the empty place stays empty
+
+
+def test_a_club_counts_for_its_competition_in_the_world_and_for_itself_at_home():
+    """17 Dec 2026, the user: competition reputation (Premier League 184, Champions League 200, Argentina 158) has weight."""
+    from app.services import story_leads
+    clubs, league = {1: 9978, 2: 7693, 3: 8917}, {1: 184, 2: 158, 3: 184}
+    ferro = Lead("partnership", "x", date(2064, 12, 1), 40, {}, ["club:2"])
+    chelsea = Lead("partnership", "x", date(2064, 12, 1), 40, {}, ["club:1"])
+    night = Lead("derby", "x", date(2064, 12, 1), 40, {}, ["match:2064-12-10:3:2"])
+    star = Lead("interview", "x", date(2064, 12, 1), 40, {}, ["person:9"])
+    games, people = {"match:2064-12-10:3:2": 200}, {9: (7600, 4100)}
+    assert story_leads.interest(ferro, clubs, people, league, games) == (7693, 6013)
+    assert story_leads.interest(chelsea, clubs, people, league, games) == (9978, 9338)
+    assert story_leads.interest(night, clubs, people, league, games) == (8917, 8917)  # a Champions League night
+    assert story_leads.interest(star, clubs, people, league, games) == (7600, 4100)  # famous at home, not abroad
+    retired = Lead("career_end", "x", date(2064, 12, 1), 90, {}, ["person:8"])
+    assert story_leads.interest(retired, clubs, people, league, games) == (0, 0)
+    assert story_leads.interest(Lead("continental_round", "x", date(2064, 12, 1), 90, {}, ["competition:5"]), clubs, people, league, games) == (None, None)
