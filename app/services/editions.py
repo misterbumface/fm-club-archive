@@ -363,11 +363,11 @@ HOME_OTHER_NEWS = 2
 # world would care about." Editorials are the club turmoil and the analysis pieces; a big game's preview is a match story.
 MATCH_KINDS = {"league_round", "cup_round", "european_nights", "continental_round", "club_report", "promised_report", "derby",
                "giant_killing", "tie_report", "knockout_round", "big_win", "smash_and_grab", "sending_off", "performance",
-               "title_clinched", "tournament_report", "tournament_round_up", "international_round", "national_team",
+               "title_clinched", "title", "tournament_report", "tournament_round_up", "international_round", "national_team",
                "tournament_shock"}
 PREVIEW_KINDS = {"preview", "club_preview", "tie_preview", "knockout_preview", "tournament_preview"}
 EDITORIAL_KINDS = {"crisis", "crisis_over", "under_pressure", "manager_out", "appointment", "vacancy", "inquest", "points_docked",
-                   "club_accounts", "title", "objectives_verdict", "dressing_room", "unsettled", "transfer_request",
+                   "club_accounts", "objectives_verdict", "dressing_room", "unsettled", "transfer_request",
                    "war_of_words", "injury_blow", "tactical_trend", "system_change", "position_change", "expectations",
                    "expected_points", "misfiring", "clinical", "underperformer", "overperformer", "stat_watch", "partnership",
                    "run", "tired_legs", "dropped", "breakthrough"}
@@ -397,8 +397,8 @@ def cared_about(lead: Lead, outlet: Outlet) -> bool:
     """Whether the living world would care to read this story in this paper (WORLD_FLOOR, NATION_FLOOR)."""
     beats = set(outlet.beats)
     if (lead.interest is None and lead.reach is None) or "home" in lead.beats or lead.kind in COLUMN_KINDS or lead.kind == "supporter_view" \
-            or beats & {"history", "young"} or any(is_tournament_beat(b) for b in beats):
-        return True
+            or beats & {"history", "young"} or any(is_tournament_beat(b) for b in beats) or lead.facts.get("big_occasion"):
+        return True  # big_occasion: the game's final or title of a competition of 150+ (FA Cup, Europa League) is world news
     if any(b.startswith("nation:") for b in beats):
         return news_tier(lead) == 1 or (lead.interest or 0) >= NATION_FLOOR
     return (lead.reach or 0) >= WORLD_FLOOR

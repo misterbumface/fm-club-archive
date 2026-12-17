@@ -630,3 +630,17 @@ def test_a_club_counts_for_its_competition_in_the_world_and_for_itself_at_home()
     retired = Lead("career_end", "x", date(2064, 12, 1), 90, {}, ["person:8"])
     assert story_leads.interest(retired, clubs, people, league, games) == (0, 0)
     assert story_leads.interest(Lead("continental_round", "x", date(2064, 12, 1), 90, {}, ["competition:5"]), clubs, people, league, games) == (None, None)
+
+
+def test_a_final_is_a_match_story_weighed_by_its_cup_and_a_big_one_reaches_the_world(app):
+    """17 Dec 2026, the user: the Conference League (130), Europa League (150) and FA Cup (156) finals."""
+    from app.services import story_leads
+    world_soccer = next(o for o in outlets.ensure_outlets() if o.slug == "world-soccer")
+    palace = Lead("title", "Palace win the final", date(2064, 5, 20), 90, {"big_occasion": True}, ["edition:7:2064", "club:4"])
+    conference = Lead("title", "Final", date(2064, 5, 28), 60, {"big_occasion": False}, ["edition:8:2064", "club:5"])
+    assert editions.news_tier(palace) == 1
+    assert story_leads.interest(palace, {4: 7500}, {}, {4: 184}, {}, 156) == (7500, 5740)  # the FA Cup's own 156
+    palace.interest, palace.reach = 7500, 5740
+    assert editions.cared_about(palace, world_soccer)  # a big occasion reaches the world papers whatever the floor
+    conference.interest, conference.reach = story_leads.interest(conference, {5: 8000}, {}, {5: 182}, {}, 130)
+    assert conference.reach == 5200 and not editions.cared_about(conference, world_soccer)

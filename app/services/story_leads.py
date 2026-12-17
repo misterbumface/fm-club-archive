@@ -258,10 +258,12 @@ def rate(world, leads: list[Lead]) -> None:
                                  d=f"{parts[1]}%", h=parts[2], a=parts[3])
                 games[ref] = row[0]["reputation"] if row else None
     for lead in leads:
-        lead.interest, lead.reach = interest(lead, world.reputation, people, league, games)
+        cup = next((world.comp(int(r.split(":")[1])).get("reputation") for r in lead.refs
+                    if r.startswith("edition:") and r.split(":")[1].isdigit()), None)
+        lead.interest, lead.reach = interest(lead, world.reputation, people, league, games, cup)
 
 
-def interest(lead: Lead, clubs: dict, people: dict, league: dict, games: dict) -> tuple[int | None, int | None]:
+def interest(lead: Lead, clubs: dict, people: dict, league: dict, games: dict, cup: int | None = None) -> tuple[int | None, int | None]:
     """17 Dec 2026, the user: no "garbage articles nobody in the living world would care about". (interest, reach): the
     top club reputation and people's home reputation; the clubs weighted by competition and people's world reputation.
     None when the lead names no club or person (a competition's round); 0 when nobody it names has a reputation."""
@@ -276,7 +278,7 @@ def interest(lead: Lead, clubs: dict, people: dict, league: dict, games: dict) -
     for ref in lead.refs:
         parts = ref.split(":")
         if parts[0] == "club" and parts[1].isdigit():
-            club(int(parts[1]), None)
+            club(int(parts[1]), cup)  # a title or a final counts for its own competition (cup), not the winner's league
         elif parts[0] == "match" and len(parts) >= 4:
             for p in parts[2:4]:
                 if p.isdigit():
