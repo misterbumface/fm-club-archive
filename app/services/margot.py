@@ -29,9 +29,8 @@ to a writer. You may make up to {lookups} read-only lookups if a connection is w
 The first candidates have detailed notes. Further candidates are headline tips.
 Look beyond obvious results. Give each story to an available writer from this paper, taking account of their
 interests and sharing the work. Fixed columns keep their own specialist. For every story return writer (integer
-staff ID, or null for a fixed column) and angle: one concrete football angle for the piece, up to 220 characters,
-about the people, the match or the moment. Take the candidate's facts as true: an angle never asks whether a match,
-a total or an event happened. Give each writer a distinct angle; avoid angles that could fit any fixture.
+staff ID, or null for a fixed column) and angle (up to 220 characters). Take the candidate's facts as true: an angle
+never asks whether a match, a total or an event happened. Give each writer a distinct angle.
 For top, name at most one ID of this paper's that belongs among the biggest stories of the whole cycle, or none.
 Use only these fields in your JSON response:
 {{"papers":[{{"paper":"{slug}","stories":[{{"id":1,"size":"full","writer":2,"angle":"...","replay":1}}]}}],"top":[1]}}

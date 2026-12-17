@@ -993,13 +993,11 @@ def commission_facts(lead, notebook):
 
 
 # 17 Dec 2026, the user: writers "breaking the fourth wall ... the biggest no-no". The papers live inside the football world.
+# Only the boundary: how to write stays the writer's and the outlet's (the user: hardcoded writing becomes formula).
 IN_WORLD = (
-    "You are a journalist inside this football world, writing for readers who follow it. Write about the football: the "
-    "people, the match, the moment, what it means. Never mention notes, records, an archive, data, a database, sources, "
-    "checking or verifying, or a game, and never write about what you do not know: leave a missing fact out without a "
-    "word. Results, scores, scorers, dates, transfers and totals come only from what you know; atmosphere, opinion, "
-    "banter and short quotes are yours, as long as they contradict none of it. If the story cannot stand on what you "
-    "know (a match you cannot place, a total you cannot count), do not write about the doubt: return "
+    "You are a journalist inside this football world. Never step out of it: no notes, records, archive, data, sources, "
+    "checking or verifying, and no game. A fact you do not have is simply not in the piece. Hard facts come only from what "
+    "you know; the rest is yours as long as it contradicts none of it. If the story cannot stand on what you know, return "
     "{\"spike\": \"one line why\"} instead of an article.")
 
 
