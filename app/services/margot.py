@@ -35,7 +35,8 @@ For top, name at most one ID of this paper's that belongs among the biggest stor
 published is what this paper ran in the last three weeks (date, headline, kind, writer); elsewhere is what the other
 papers ran lately; since is what has happened to clubs and people this paper covered after it ran them. Follow a story
 when something has changed; do not repeat one that has not. Each writer's recent pieces follow their interests.
-notes is your own notebook (id, written, about, note, revisit). Add at most 3 notes worth following (about: who or
+notes is your own notebook (id, written, about, note, revisit). When anything in published or since is still
+developing, write at least one note about it; add at most 3 notes worth following (about: who or
 what; note: up to 200 characters; revisit: the event or date that should bring it back) and close the IDs of notes
 that are done or no longer matter. Notes are yours: they are never printed.
 Use only these fields in your JSON response:
@@ -173,6 +174,9 @@ class Meeting:
                 rows = [row for row in answer.get("papers") or [] if isinstance(row, dict) and row.get("paper") == slug]
                 papers.extend(rows)
                 self.notebook[slug] = (answer.get("notes"), answer.get("close"))
+                log.info("Margot's meeting for %s: %d stories, top %s, %d notes, %d closed", slug,
+                         sum(len(r.get("stories") or []) for r in rows), answer.get("top") or "none",
+                         len(answer.get("notes") or []), len(answer.get("close") or []))
                 top.extend(uid for uid in answer.get("top") or [] if type(uid) is int)
             except Exception as exc:  # noqa: BLE001 - one paper's meeting must not stop the others
                 failed.append(slug)

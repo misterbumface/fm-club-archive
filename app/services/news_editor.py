@@ -147,6 +147,12 @@ def review(plans: list, candidates: dict[int, list[Lead]], must: dict[int, set[s
         found = by_id.get(value) if isinstance(value, int) else None
         if found and found[1].key in printed and found[1].key not in top:
             top.append(found[1].key)
+    if wanted and not top:  # 17 Dec 2026: ten separate meetings each named none; the points pick the cycle's biggest
+        biggest = sorted({lead.key: lead for items in chosen for lead, size in items if size == "full"}.values(),
+                         key=lambda lead: -lead.score)[:wanted]
+        top = [lead.key for lead in biggest]
+        if top:
+            progress("The editor named no top stories; the points pick: " + "; ".join(lead.headline for lead in biggest))
     return chosen, set(top[:wanted])
 
 

@@ -104,8 +104,14 @@ def expected_points(own: float, other: float, at_home: bool | None) -> float:
 
 
 def words(found: dict | None) -> str | None:
-    """A strength for a notebook: "the best eleven rates 171 of 200 (defence 168, midfield 172, attack 176); stars: ..."."""
+    """A strength for a notebook, in words: "strongest in attack, thinnest in defence; its best players: ..."."""
     if not found:
         return None
-    lines = ", ".join(f"{line} {value:.0f}" for line, value in found["lines"].items() if line != "goal")
-    return f"the best eleven rates {found['overall']:.0f} of 200 ({lines}); its best players: {', '.join(found['stars'])}"
+    # 17 Dec 2026: "Its best eleven rates 169 out of 200" reached print again (first flagged 22 Nov). The ratings are the
+    # game's hidden workings: a paper says where a squad is strong, as a pundit would, and names its best players.
+    lines = {line: value for line, value in found["lines"].items() if line != "goal"}
+    if not lines:
+        return f"its best players: {', '.join(found['stars'])}"
+    strong, weak = max(lines, key=lines.get), min(lines, key=lines.get)
+    shape = f"strongest in {strong}" + (f", thinnest in {weak}" if weak != strong and lines[strong] - lines[weak] >= 3 else "")
+    return f"{shape}; its best players: {', '.join(found['stars'])}"

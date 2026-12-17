@@ -28,7 +28,7 @@ def test_the_strength_and_the_points_it_should_take(small_world):
     with small_world.connect() as c:
         spurs = firepower.strength(c, SPURS)
     assert spurs["overall"] == 180 and len(spurs["stars"]) == firepower.STARS
-    assert firepower.words(spurs).startswith("the best eleven rates 180 of 200")
+    assert firepower.words(spurs).startswith("strongest in ") and "of 200" not in firepower.words(spurs)  # 17 Dec 2026: no ratings in print
     home, away = firepower.expected_points(180, 140, True), firepower.expected_points(180, 140, False)
     assert 3 > home > away > firepower.expected_points(160, 160, None) == firepower.MIDDLE
 

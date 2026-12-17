@@ -542,6 +542,7 @@ def plan_editions(leads: list[Lead], outlets: list[Outlet], printed: dict[int, s
             slots = max(1, room + sum(lead.kind in COLUMN_KINDS for lead in chosen) - len(fixed))
             keys = fixed | {lead.key for lead in free[:slots]}
             chosen = [lead for lead in candidates if lead.key in keys]
+        chosen = _without_repeated_roundups(chosen)
         if not chosen:
             continue
         if not special:
@@ -572,6 +573,8 @@ def edited(plans: list[Plan], progress: Callable[[str], None] = log.info, ask=No
     result = []
     assigned_top = set()
     for plan, items in zip(plans, chosen):
+        kept = set(id(lead) for lead in _without_repeated_roundups([lead for lead, _ in items]))
+        items = [(lead, size) for lead, size in items if id(lead) in kept]  # the editor's picks too
         if not items:
             continue
         rest = "feature" if FEATURE_BEATS & set(plan.outlet.beats) else None
@@ -641,6 +644,14 @@ def _match_of_key(key: str) -> str | None:
         at = parts.index("match")
         return ":".join(parts[at:at + 4])
     return None
+
+
+def _without_repeated_roundups(leads: list[Lead]) -> list[Lead]:
+    """17 Dec 2026: "France's clubs in Europe: 1 games" beside the report of that one game told it twice. A round-up whose
+    games all have their own report in this paper is left out (its place stays empty)."""
+    reported = {r for lead in leads if lead.kind not in national_press.ROUNDUPS for r in lead.refs if r.startswith("match:")}
+    return [lead for lead in leads if not (lead.kind == "european_nights"  # a league round is its own match-day piece
+            and (games := {r for r in lead.refs if r.startswith("match:")}) and games <= reported)]
 
 
 def _same_game(lead: Lead, chosen: list[Lead]) -> bool:

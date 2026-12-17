@@ -644,3 +644,13 @@ def test_a_final_is_a_match_story_weighed_by_its_cup_and_a_big_one_reaches_the_w
     assert editions.cared_about(palace, world_soccer)  # a big occasion reaches the world papers whatever the floor
     conference.interest, conference.reach = story_leads.interest(conference, {5: 8000}, {}, {5: 182}, {}, 130)
     assert conference.reach == 5200 and not editions.cared_about(conference, world_soccer)
+
+
+def test_a_european_roundup_of_games_the_paper_reports_is_left_out():
+    """17 Dec 2026: "France's clubs in Europe: 1 games" printed beside the report of that one game."""
+    game = "match:2064-12-18:1:2"
+    report = Lead("promised_report", "As previewed", date(2064, 12, 18), 60, {}, [game])
+    one = Lead("european_nights", "France in Europe: 1 games", date(2064, 12, 18), 200, {}, ["nation:769", game])
+    two = Lead("european_nights", "Spain in Europe: 2 games", date(2064, 12, 18), 200, {}, [game, "match:2064-12-18:3:4"])
+    league = Lead("league_round", "Premier", date(2064, 12, 18), 60, {}, ["competition:1", game])
+    assert editions._without_repeated_roundups([report, one, two, league]) == [report, two, league]

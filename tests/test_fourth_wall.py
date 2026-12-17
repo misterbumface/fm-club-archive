@@ -62,3 +62,8 @@ def test_a_clean_piece_files(small_world, fake_ai, monkeypatch):
                         lambda *a, **k: (dict(headline="Liverpool lift the cup", standfirst="", body="Liverpool won the final."), []))
     article = aw.write_article(outlets.ensure_outlets()[0], _lead(), date(2063, 9, 3), "brief")
     assert article["headline"] == "Liverpool lift the cup"
+
+
+def test_the_games_hidden_ratings_break_the_wall():
+    assert fourth_wall.breaks("Its best eleven rates 169 out of 200 overall, with defence at 168.")
+    assert not fourth_wall.breaks("Leipzig are strongest in midfield; their best players are Novillo and Parker.")

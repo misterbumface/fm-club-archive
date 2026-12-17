@@ -18,6 +18,8 @@ class Spiked(StoryError):
     """The story is dropped: the writer could not file it inside the football world, or said it cannot stand."""
 
 _PATTERNS = (
+    # the game's hidden ratings: "its best eleven rates 169 out of 200" (22 Nov and 17 Dec 2026)
+    r"\b\d{2,3}(?:\.\d)? (?:out )?of 200\b",
     # where the facts come from
     r"\b(?:the|our|this) (?:archive|database|data(?:set)?|notebook)\b",
     r"\b(?:available|supplied|desk) (?:records?|data|information|schedules?|figures)\b",
