@@ -43,6 +43,10 @@ Judge importance like a real editor, not by the points shown (they are a rough g
 - Not news, leave out or make a brief at most: an injury that costs no games, a small transfer between small clubs, a
   routine loan, a statistic with no story, a minor manager change at a small club, a second story on something already
   covered this cycle.
+- The order of importance: first the match and competition reports (results, rounds, derbies, European nights, a big
+  game's preview); then editorials (club turmoil, sackings, crises, the analysis of a big club's season) and transfers;
+  then opinion (columns, interviews, the fans); then the rest. A paper leads with the first kind when it has one.
+- Never fill a place with a story nobody in this football world would care about. An empty place is better.
 - A big club, a famous player, a large fee, a title, a relegation, a final, a record, a shock result: news.
 - Prefer a varied paper: not five transfers in a row, not five numbers pieces.
 - A paper prints at most its "room" stories; fewer is fine when the candidates are weak. At most "full_at_most" are full.

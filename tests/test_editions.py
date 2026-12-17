@@ -301,7 +301,7 @@ def test_while_the_leagues_play_a_news_paper_leads_with_news_and_prints_one_look
     assert len(kinds) == 6  # no league is playing: the old stories fill the paper
     season = [_lead("league_round", 70, {"world"}, 12)]
     plans = {p.outlet.slug: [lead.kind for lead, _ in p.items] for p in editions.plan_editions(old + news + season, [world_soccer, long_ball], {})}
-    assert plans["world-soccer"] == ["derby", "legend_profile", "injury_blow", "league_round"]  # news on the front
+    assert plans["world-soccer"] == ["derby", "league_round", "injury_blow", "legend_profile"]  # match stories first (17 Dec 2026)
     assert plans["long-ball"] == ["where_now", "dynasty", "great_final"]  # the history paper looks back, at what is left
 
 
@@ -579,3 +579,36 @@ def test_news_preview_and_sync_follow_the_imported_day(app, small_world):
     current.articles[0].body = "Corrected"
     db.session.commit()
     assert sp.news_status() == "News changes to publish"
+
+
+def test_match_stories_come_first_and_nobody_cared_about_stories_are_left_out(app):
+    """17 Dec 2026, the user: match and competition reports first, then editorials and transfers, then opinion, then the
+    rest; no places taken by stories nobody in the living world would care about."""
+    all_outlets = outlets.ensure_outlets()
+    world_soccer = next(o for o in all_outlets if o.slug == "world-soccer")
+    numbers = next(o for o in all_outlets if "numbers" in o.beats)
+    long_ball = next(o for o in all_outlets if o.slug == "long-ball")
+    italian = next(o for o in all_outlets if o.slug == "italian-daily")
+    nation = next(b for b in italian.beats if b.startswith("nation:"))
+
+    def lead(kind, score, beats, key, interest):
+        found = _lead(kind, score, beats, key)
+        found.interest = interest
+        return found
+
+    report, column = lead("club_report", 40, {"world"}, 1, 9000), lead("pundit_column", 60, {"world"}, 2, 9000)
+    transfer, stat = lead("transfer", 50, {"world"}, 3, 9000), lead("milestone", 90, {"world"}, 4, 9000)
+    assert [editions.news_tier(x) for x in (report, transfer, column, stat)] == [1, 2, 3, 4]
+    assert editions.news_tier(lead("preview", 40, {"world"}, 5, 9200)) == 1  # a big game's preview is a match story
+    assert editions.news_tier(lead("preview", 40, {"world"}, 6, 7600)) == 4
+    scores = [editions.outlet_score(x, world_soccer) for x in (report, transfer, stat)]
+    assert scores[0] > scores[1] > scores[2]  # 40 x 1.5 beats 50 and 90 x 0.6 x 0.5
+    small = lead("partnership", 300, {"world", "numbers"}, 7, 7693)  # Ferro's midfield pair: below the world floor
+    assert not editions.cared_about(small, numbers) and not editions.cared_about(small, world_soccer)
+    assert editions.cared_about(lead("partnership", 300, {"world"}, 8, 9978), numbers)
+    assert editions.cared_about(lead("legend_profile", 300, {"history"}, 9, 500), long_ball)  # the history paper keeps its own
+    assert editions.cared_about(lead("derby", 50, {nation}, 10, 6363), italian)  # a national paper's match story: no floor
+    assert not editions.cared_about(lead("run", 50, {nation}, 11, 6363), italian)
+    assert editions.cared_about(lead("european_nights", 50, {"world"}, 12, None), world_soccer)  # a round names no club
+    plans = editions.plan_editions([lead("derby", 300, {"world"}, 13, 6000), lead("derby", 200, {"world"}, 14, 9978)], [world_soccer], {})
+    assert [x.interest for x, _ in plans[0].items] == [9978]  # the empty place stays empty

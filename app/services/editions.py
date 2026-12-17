@@ -358,6 +358,52 @@ LONG_KINDS = {"supporter_view": "standard", "travel_log": "column", "pundit_colu
 HOME_OTHER_NEWS = 2
 
 
+# 17 Dec 2026, the user: "Match reports/competition reports are our bread and butter. Editorials and transfers come second,
+# opinions third, and the rest after. I don't want our limited spaces taken up by garbage articles nobody in the living
+# world would care about." Editorials are the club turmoil and the analysis pieces; a big game's preview is a match story.
+MATCH_KINDS = {"league_round", "cup_round", "european_nights", "continental_round", "club_report", "promised_report", "derby",
+               "giant_killing", "tie_report", "knockout_round", "big_win", "smash_and_grab", "sending_off", "performance",
+               "title_clinched", "tournament_report", "tournament_round_up", "international_round", "national_team",
+               "tournament_shock"}
+PREVIEW_KINDS = {"preview", "club_preview", "tie_preview", "knockout_preview", "tournament_preview"}
+EDITORIAL_KINDS = {"crisis", "crisis_over", "under_pressure", "manager_out", "appointment", "vacancy", "inquest", "points_docked",
+                   "club_accounts", "title", "objectives_verdict", "dressing_room", "unsettled", "transfer_request",
+                   "war_of_words", "injury_blow", "tactical_trend", "system_change", "position_change", "expectations",
+                   "expected_points", "misfiring", "clinical", "underperformer", "overperformer", "stat_watch", "partnership",
+                   "run", "tired_legs", "dropped", "breakthrough"}
+TRANSFER_TIER = {"transfer", "transfer_bid", "transfer_interest", "transfer_rumour", "loan_offer", "spending", "manager_out_rumour"}
+OPINION_KINDS = {"pundit_column", "supporter_view", "interview", "fans_objective", "travel_log"}
+TIER_WEIGHT = {1: 1.5, 2: 1.0, 3: 0.85, 4: 0.5}  # on the news papers' points
+BIG_GAME = 8500  # a preview is a match story when a side's reputation (0-10 000) is at least this, or in a knockout tie
+# The floor: below it a story is not printed at all, so a place stays empty rather than filled. A world paper (World
+# Soccer, By the Numbers, The Transfer Wire) needs a club or person of this reputation; a national paper this much, and
+# none for its match stories. The history and young papers, the columns and the followed clubs keep their own.
+WORLD_FLOOR = 8000
+NATION_FLOOR = 7000
+
+
+def news_tier(lead: Lead) -> int:
+    if lead.kind in MATCH_KINDS:
+        return 1
+    if lead.kind in PREVIEW_KINDS:
+        big = lead.kind != "preview" or (lead.interest or 0) >= BIG_GAME
+        return 1 if big else 4
+    if lead.kind in EDITORIAL_KINDS or lead.kind in TRANSFER_TIER:
+        return 2
+    return 3 if lead.kind in OPINION_KINDS else 4
+
+
+def cared_about(lead: Lead, outlet: Outlet) -> bool:
+    """Whether the living world would care to read this story in this paper (WORLD_FLOOR, NATION_FLOOR)."""
+    beats = set(outlet.beats)
+    if lead.interest is None or "home" in lead.beats or lead.kind in COLUMN_KINDS or lead.kind == "supporter_view" \
+            or beats & {"history", "young"} or any(is_tournament_beat(b) for b in beats):
+        return True
+    if any(b.startswith("nation:") for b in beats):
+        return news_tier(lead) == 1 or lead.interest >= NATION_FLOOR
+    return lead.interest >= WORLD_FLOOR
+
+
 def news_paper(outlet: Outlet) -> bool:
     return any(beat == "world" or beat.startswith("nation:") for beat in outlet.beats) \
         and not {"history", "young", "transfers"} & set(outlet.beats)
@@ -372,7 +418,8 @@ def outlet_score(lead: Lead, outlet: Outlet, in_season: bool = False) -> float:
     backward = lead.kind in NOSTALGIA | LANDMARKS and news_paper(outlet)
     numbers = lead.kind in NUMBERS_KINDS and news_paper(outlet) and "numbers" not in outlet.beats
     return (lead.score * (story_leads.FOLLOWED_BOOST if home else 1.0) * (SEASON_NEWS_BOOST if now else 1.0)
-            * (TRANSFER_IN_NEWS if market else 1.0) * (BACKWARD_IN_NEWS if backward else 1.0) * (NUMBERS_IN_NEWS if numbers else 1.0))
+            * (TRANSFER_IN_NEWS if market else 1.0) * (BACKWARD_IN_NEWS if backward else 1.0) * (NUMBERS_IN_NEWS if numbers else 1.0)
+            * (TIER_WEIGHT[news_tier(lead)] if news_paper(outlet) else 1.0))
 
 
 def cooldown_tags(lead: Lead) -> set[str]:
@@ -451,7 +498,7 @@ def plan_editions(leads: list[Lead], outlets: list[Outlet], printed: dict[int, s
         required = reserved.get(outlet.id, set())
         candidates = sorted((lead for lead in leads if outlet_service.outlets_for(lead, [outlet]) and lead.outlet_id in (None, outlet.id)
                              and lead.key not in printed.get(outlet.id, set()) and not _printed_already(lead, printed_games)
-                             and (lead.key in required or (lead.key not in protected and
+                             and cared_about(lead, outlet) and (lead.key in required or (lead.key not in protected and
                                   (special or lead.key not in taken or lead.outlet_id is not None)))),
                             key=lambda lead: -outlet_score(lead, outlet, in_season))
         one_kind = len({lead.kind for lead in candidates}) == 1

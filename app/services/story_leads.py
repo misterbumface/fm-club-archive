@@ -86,6 +86,8 @@ class Lead:
     outlet_id: int | None = None  # a story for one paper only (the report of a game that paper previewed)
 
     replay_ref: str | None = None  # optional editor selection for this paper only
+    interest: int | None = None  # how much the living world cares: the game's top reputation among its clubs and people
+
 
     @property
     def key(self) -> str:
@@ -222,7 +224,34 @@ def find_leads(connection: Connection, since: date, until: date, followed: tuple
     unique: dict[str, Lead] = {}
     for lead in leads:
         unique.setdefault(lead.key, lead)
+    people = world_reputations(world, unique.values())
+    for lead in unique.values():
+        lead.interest = interest(lead, world.reputation, people)
     return list(unique.values())
+
+
+def world_reputations(world, leads) -> dict[int, int]:
+    """The game's world reputation (0-10 000) of the people the leads name."""
+    uids = {int(r[7:]) for lead in leads for r in lead.refs if r.startswith("person:") and r[7:].isdigit()}
+    if not uids:
+        return {}
+    return {r["fm_uid"]: r["reputation_world"] for r in world.rows(
+        f"select fm_uid, reputation_world from people where reputation_world > 0 and fm_uid in ({','.join(map(str, uids))})")}
+
+
+def interest(lead: Lead, clubs: dict[int, int], people: dict[int, int]) -> int | None:
+    """17 Dec 2026, the user: no "garbage articles nobody in the living world would care about". The top reputation among
+    the lead's clubs (a game's two sides) and people; None when it names none with a reputation (a competition's round)."""
+    found = []
+    for ref in lead.refs:
+        parts = ref.split(":")
+        if parts[0] == "club" and parts[1].isdigit():
+            found.append(clubs.get(int(parts[1])))
+        elif parts[0] == "match" and len(parts) >= 4:
+            found += [clubs.get(int(p)) for p in parts[2:4] if p.isdigit()]
+        elif parts[0] == "person" and parts[1].isdigit():
+            found.append(people.get(int(parts[1])))
+    return max((v for v in found if v), default=None)
 
 
 def refresh_positions(connection: Connection, lead: Lead, until: date) -> None:
