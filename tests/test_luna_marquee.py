@@ -94,8 +94,9 @@ def test_only_commission_and_own_answers_reach_writer(settings_app, top):
     lead = Lead("club_report", "Match", DAY, 90, refs=["match:2064-12-11:1:2", "club:2"])
     reporter = dict(name="Paco", style="Wry", angle="Who changed the game?",
                     past_coverage={"headline": "PRIVATE"})
-    local = dict(match_report=dict(fixture_id=32, line_ups=["PRIVATE"]), clubs=["PRIVATE"],
-                 story={"facts": {"home": "Lazio", "away": "Bologna", "score": "2-1", "notes": "PRIVATE"}})
+    # 17 Dec 2026: the story's notebook is handed to the writer and the checker; the writer's past coverage is not
+    local = dict(match_report=dict(fixture_id=32, line_ups=["HANDED"]), clubs=["HANDED"],
+                 story={"facts": {"home": "Lazio", "away": "Bologna", "score": "2-1"}})
     article = dict(headline="Title", body="Text")
     calls = []
 
@@ -118,7 +119,7 @@ def test_only_commission_and_own_answers_reach_writer(settings_app, top):
 
     with (
         patch.object(writer, "article_notebook", return_value=local),
-        patch.object(writer.memories, "for_notebook", return_value=["PRIVATE"]),
+        patch.object(writer.memories, "for_notebook", return_value=["HANDED"]),
         patch.object(luna, "session", side_effect=agent),
         patch.object(writer.desk_tools, "lookup", return_value={"data": "RESEARCH"}),
         patch.object(writer, "request_with_questions", side_effect=model),
@@ -131,10 +132,11 @@ def test_only_commission_and_own_answers_reach_writer(settings_app, top):
         writer.write_article(SimpleNamespace(name="Daily"), lead, DAY, writer=reporter, top=top)
     initial, correction = calls
     assert all(x in initial for x in ["Wry", "Who changed the game?", "fixture 32", "club:2"])
-    assert "PRIVATE" not in initial + correction
+    assert "PRIVATE" not in initial + correction and "HANDED" in initial
     assert "RESEARCH" not in initial and "RESEARCH" in correction and "Revise" in correction
     records = review.call_args.args[3]["desk_records"]
-    assert records["facts"] == {"home": "Lazio", "away": "Bologna", "score": "2-1"}
+    assert records["story"]["facts"] == {"home": "Lazio", "away": "Bologna", "score": "2-1"}
+    assert records["match_report"] == {"line_ups": ["HANDED"]}  # fixture_id is for the desk, not the writer
     assert "Lazio" in initial and "Lazio" in correction
     assert "answers_from_the_archive" in review.call_args.args[3]
     assert "PRIVATE" not in json.dumps(review.call_args.args[3])

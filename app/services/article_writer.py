@@ -992,6 +992,51 @@ def commission_facts(lead, notebook):
     return packet if facts else {}
 
 
+# 17 Dec 2026: the writer gets the story's notebook, not 940 characters of score and table (tested on the saved Luna
+# agent: Camp Nou, the missed chances, the injured regular and the run of form instead of an essay on xG). The notes
+# written for the model ("not known here, so say nothing", "Background only") are taken out: they invited writing about
+# what is not known. The checker gets the same packet.
+HANDED_LIMIT = 18000
+HANDED_OUT = {"note", "source", "fixture_id", "facts_as_of", "published_on", "what_we_said", "answers_from_the_archive"}
+_META = re.compile(r"\s*(?:[;,]\s*|\()?[^;:()]*\b(?:not known here|say nothing|Background only|this report is|checked against|"
+                   r"FM's own|which this game does not count|never tell them|say only these|shot records|the game.s record|imported record)"
+                   r"\b[^;()]*\)?", re.I)
+_REWORD = ((re.compile(r"\bfrom the archive's last\b", re.I), "over the last"),)
+FULL_LOOKUPS = 2  # lookups when the notebook is handed over: the agent spent all 4 with everything in hand
+
+
+def _handed(value):
+    if isinstance(value, dict):
+        out = {k: _handed(v) for k, v in value.items() if k not in HANDED_OUT}
+        return {k: v for k, v in out.items() if v not in (None, "", [], {})}
+    if isinstance(value, list):
+        return [v for v in (_handed(x) for x in value) if v not in (None, "", [], {})]
+    if isinstance(value, str):
+        for pattern, words in _REWORD:
+            value = pattern.sub(words, value)
+        for sentence in fourth_wall.breaks(value):  # old club biographies: "In the archive universe, ..."
+            value = value.replace(sentence, "")
+        return _META.sub("", value).strip(" ;,:") or None
+    return value
+
+
+def handed_facts(lead, notebook, evidence):
+    """What the writer knows: the story's notebook without the model's notes, the story first; within HANDED_LIMIT the
+    replay goes first, then the biggest other sections."""
+    packet = {"event": lead.kind, "lead_date": str(lead.date)}
+    packet.update({k: v for k, v in _handed(notebook).items() if k not in packet})
+    if "story" not in packet and evidence.get("facts"):
+        packet["facts"] = evidence["facts"]
+    if len(desk_notes(packet)) > HANDED_LIMIT and isinstance(packet.get("match_report"), dict):
+        packet["match_report"].pop("replay", None)
+    while len(desk_notes(packet)) > HANDED_LIMIT:
+        sizes = {k: len(desk_notes(v)) for k, v in packet.items() if k not in ("event", "lead_date", "story", "facts")}
+        if not sizes:
+            break
+        del packet[max(sizes, key=sizes.get)]
+    return packet
+
+
 # 17 Dec 2026, the user: writers "breaking the fourth wall ... the biggest no-no". The papers live inside the football world.
 # Only the boundary: how to write stays the writer's and the outlet's (the user: hardcoded writing becomes formula).
 IN_WORLD = (
@@ -1001,7 +1046,7 @@ IN_WORLD = (
     "{\"spike\": \"one line why\"} instead of an article.")
 
 
-def commission_brief(outlet, writer, lead, published, prominence, cutoff, fixture, evidence):
+def commission_brief(outlet, writer, lead, published, prominence, cutoff, fixture, evidence, lookups=None):
     """Share the same compact evidence with the reporter and the checker."""
     refs = [r for r in lead.refs if re.fullmatch(r"(?:person|club):[0-9]+|match:[0-9-]+:[0-9]+:[0-9]+", r)]
     if fixture and str(fixture).isdigit():
@@ -1027,7 +1072,7 @@ def commission_brief(outlet, writer, lead, published, prominence, cutoff, fixtur
         f"What you know, through {cutoff} (lists may be partial): {desk_notes(evidence)}\n"
         "Take these facts as true and use them directly. The fixture date can be later than the lead date. Interest, "
         "rumours and bids are not a completed transfer. The headline and question are the editor's suggestions."
-        f"{reference} You may make up to {writer_answers.LOOKUP_LIMIT} lookups for extra context; they are optional.\n"
+        f"{reference} You may make up to {lookups or writer_answers.LOOKUP_LIMIT} lookups for extra context; they are optional.\n"
         + IN_WORLD +
         f" File in British English as JSON with {fields}."
     )
@@ -1067,15 +1112,16 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
         raise StoryError("No API key is set for the papers' AI model chosen in Settings.")
     writer = writer or pick_writer(outlet)
     full_notebook = notebook
-    evidence = commission_facts(lead, full_notebook)
+    evidence = handed_facts(lead, full_notebook, commission_facts(lead, full_notebook))
+    lookups = FULL_LOOKUPS if len(desk_notes(evidence)) > 4000 else writer_answers.LOOKUP_LIMIT
     prompt = commission_brief(outlet, writer, lead, published, prominence, cutoff,
-                              (full_notebook.get("match_report") or {}).get("fixture_id"), evidence)
+                              (full_notebook.get("match_report") or {}).get("fixture_id"), evidence, lookups)
     notebook = {"desk_records": evidence} if evidence else {}
     messages = [{"role": "user", "content": prompt}]
     if model == ai_settings.LUNA:
-        article = _article(luna.write(key, cutoff, messages, notebook))
+        article = _article(luna.write(key, cutoff, messages, notebook, limit=lookups))
     else:
-        article = _ask_with_questions(model, key, messages, cutoff, notebook)
+        article = _ask_with_questions(model, key, messages, cutoff, notebook, limit=lookups)
     article = _fact_checked(model, key, prompt, notebook, article, lead, published, full_notebook)
     if text_checks_on():
         article = polished(article)
@@ -1186,7 +1232,7 @@ def picture_is_clean(picture: str, notebook: dict) -> bool:
 _as_of = editorial_evidence.as_of
 
 
-def _ask_with_questions(model: str, key: str, messages: list[dict], published: date, notebook: dict) -> dict:
+def _ask_with_questions(model: str, key: str, messages: list[dict], published: date, notebook: dict, limit=writer_answers.LOOKUP_LIMIT) -> dict:
     """Each filing has its own preview store. Never hold a database connection during generation."""
     previews = writer_answers.WriterAnswers()
     tools = [{"type": "function", "function": {k: v for k, v in spec.items() if k != "type"}}
@@ -1208,7 +1254,7 @@ def _ask_with_questions(model: str, key: str, messages: list[dict], published: d
         return encoded
 
     request = [*messages[:-1], {**messages[-1], "content": messages[-1]["content"] + "\n" + writer_answers.GUIDE}]
-    result, _ = request_with_questions(model, key, request, tools, answer, writer_answers.LOOKUP_LIMIT, temperature=TEMPERATURE)
+    result, _ = request_with_questions(model, key, request, tools, answer, limit, temperature=TEMPERATURE)
     try:
         return _article(result)
     except fourth_wall.Spiked:
@@ -1365,7 +1411,7 @@ def _revise(model, key, messages, day, notebook):
     research = {k: v for k, v in notebook.items() if k != "desk_records"}
     messages = [messages[0], {"role": "user", "content": "Your research\n" + desk_notes(research)}, *messages[-2:]]
     messages[-1] = {**messages[-1], "content": messages[-1]["content"] +
-                    " File now using only the supplied research and corrections. No more archive calls."}
+                    " File now using only what you know and the corrections. No more lookups."}
     if model == ai_settings.LUNA:
         return _article(luna.write(key, day, messages, notebook))
     if model.lower().startswith("omlx:qwen"):

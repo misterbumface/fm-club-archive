@@ -10,7 +10,7 @@ from app.services.desk_agent import session
 from app.services.story_writer import StoryError
 
 
-def write(key, day, messages, notebook):
+def write(key, day, messages, notebook, limit=LOOKUP_LIMIT):
     world, library = db.engines["world"], db.engine
 
     @contextmanager
@@ -30,7 +30,7 @@ def write(key, day, messages, notebook):
         prompt += "\n" + messages[1]["content"]
         prompt += "\nYour previous draft\n" + messages[-2]["content"] + "\nDesk corrections\n" + messages[-1]["content"]
     try:
-        result = session("Luna", key, day, prompt, connections, record=record, limit=0 if len(messages) > 2 else LOOKUP_LIMIT)
+        result = session("Luna", key, day, prompt, connections, record=record, limit=0 if len(messages) > 2 else limit)
         # Literal paragraph breaks in otherwise valid JSON are common in feature copy.
         raw = result.output_text.strip()
         if raw.count("```") == 2 and "```json" in raw:
