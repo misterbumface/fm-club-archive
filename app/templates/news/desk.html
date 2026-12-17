@@ -91,6 +91,20 @@
 </section>
 {% endif %}
 
+{% if editor_notes %}
+<section class="card" style="margin-top:18px" id="notebook">
+  <h2>Margot's notebook</h2>
+  <p class="muted">What the editor asked herself to watch. She sees her open notes in each paper's meeting; they are never printed.</p>
+  <table class="desk-table">
+    <tr><th>Paper</th><th>Written</th><th>About</th><th>Note</th><th>Revisit</th><th></th></tr>
+    {% for n in editor_notes %}
+    <tr><td>{{ papers.get(n.paper, n.paper or "All papers") }}</td><td>{{ n.day }}</td><td>{{ n.about }}</td><td>{{ n.note }}</td>
+      <td>{{ n.revisit or "" }}</td>
+      <td><form method="post" action="{{ url_for('news.close_note', note_id=n.id) }}"><button type="submit" class="btn">Close</button></form></td></tr>
+    {% endfor %}
+  </table>
+</section>
+{% endif %}
 {% if drafts %}<h2 class="desk-heading">Back on the desk</h2>{% endif %}
 {% for draft in drafts %}{% set issue = draft.issue %}
 <section class="card desk-edition" id="issue-{{ issue.id }}" style="margin-top:18px">

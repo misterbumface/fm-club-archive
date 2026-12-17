@@ -12,6 +12,7 @@ from __future__ import annotations
 from app.models.app_setting import AppSetting
 from app.models.archive_image import ArchiveImage, ArchiveImageLink
 from app.models.match_text import MatchText
+from app.models.editor_note import EditorNote
 from app.models.memory import KeptCharacter, Memory, RememberedArticle
 from app.models.outlet import Outlet, Writer
 from app.models.person_bio import PersonBio, PersonOldText

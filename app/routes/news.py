@@ -13,7 +13,7 @@ from app.extensions import db
 from app.models.outlet import Outlet
 from app.models.world_soccer_article import WorldSoccerArticle
 from app.models.world_soccer_issue import WorldSoccerIssue
-from app.services import editions, outlets as outlet_service, save_jobs, world_soccer
+from app.services import editions, margot_desk, outlets as outlet_service, save_jobs, world_soccer
 from app.services.story_writer import StoryError
 
 news_bp = Blueprint("news", __name__)
@@ -143,7 +143,9 @@ def desk():
     return render_template("news/desk.html", news_status=site_publish.news_status(), drafts=by_outlet, latest=latest, window=window, job=job, today=today, start=start,
                            busy=job["busy"], saves=save_jobs.list_saves()[:15], due=editions.next_cycle_due(today),
                            picture_maker=picture_makers.MAKERS[picture_makers.maker()],
-                           competitions=article_pictures.competition_choices() if latest else [])
+                           competitions=article_pictures.competition_choices() if latest else [],
+                           editor_notes=margot_desk.all_open(today) if today else [],
+                           papers={o.slug: o.name for o in outlet_service.ensure_outlets()})
 
 
 @news_bp.get("/app/newest-save")
@@ -171,6 +173,18 @@ def import_save():
         flash("Importing: about 3 minutes, then a few more for the papers. The panel below shows the progress.", "info")
     back = request.form.get("next", "")
     return redirect(back if back.startswith("/") and not back.startswith("//") else url_for("news.desk"))
+
+
+@news_bp.post("/desk/notes/<int:note_id>/close")
+def close_note(note_id: int):
+    """Close one of Margot's notes (she stops seeing it from the archive's current day)."""
+    from app.models.editor_note import EditorNote
+
+    note = db.get_or_404(EditorNote, note_id)
+    note.closed_on = editions.imported_day() or date.today()
+    db.session.commit()
+    flash("Margot's note is closed.", "info")
+    return redirect(url_for("news.desk") + "#notebook")
 
 
 @news_bp.post("/desk/saves/hide")

@@ -13,7 +13,7 @@ from time import monotonic
 from flask import current_app
 
 from app.extensions import db
-from app.services import ai_settings, newsroom
+from app.services import ai_settings, margot_desk, newsroom
 from app.services.desk_agent import session
 
 PAPER_DEADLINE = 90  # seconds for all the papers' meetings, held at the same time
@@ -32,8 +32,15 @@ interests and sharing the work. Fixed columns keep their own specialist. For eve
 staff ID, or null for a fixed column) and angle (up to 220 characters). Take the candidate's facts as true: an angle
 never asks whether a match, a total or an event happened. Give each writer a distinct angle.
 For top, name at most one ID of this paper's that belongs among the biggest stories of the whole cycle, or none.
+published is what this paper ran in the last three weeks (date, headline, kind, writer); elsewhere is what the other
+papers ran lately; since is what has happened to clubs and people this paper covered after it ran them. Follow a story
+when something has changed; do not repeat one that has not. Each writer's recent pieces follow their interests.
+notes is your own notebook (id, written, about, note, revisit). Add at most 3 notes worth following (about: who or
+what; note: up to 200 characters; revisit: the event or date that should bring it back) and close the IDs of notes
+that are done or no longer matter. Notes are yours: they are never printed.
 Use only these fields in your JSON response:
-{{"papers":[{{"paper":"{slug}","stories":[{{"id":1,"size":"full","writer":2,"angle":"...","replay":1}}]}}],"top":[1]}}
+{{"papers":[{{"paper":"{slug}","stories":[{{"id":1,"size":"full","writer":2,"angle":"...","replay":1}}]}}],"top":[1],
+"notes":[{{"about":"...","note":"...","revisit":"..."}}],"close":[3]}}
 Use only candidate IDs listed here. Copy each ID exactly once. Replay is optional.
 """
 
@@ -47,18 +54,28 @@ class Meeting:
         self.plans = {p.outlet.slug: p for p in plans}
         self.day, self.progress = day, progress
         self.assignments = {}
+        self.notebook = {}  # each paper's meeting: (new notes, IDs to close)
 
     def __call__(self, messages):
         self.assignments = {}
+        self.notebook = {}
         packet = json.loads(messages[1]["content"])
         ids = {}
+        others = [p.outlet for p in self.plans.values()]
+        world = db.engines["world"].connect()
         for paper in packet["papers"]:
             slug = paper["paper"]
             plan = self.plans[slug]
             staff = roster(plan.outlet, self.day)
+            recent = margot_desk.writers_recent(staff, self.day)
             paper["staff"] = [
-                [w.id, w.name, newsroom.life(w).get("interests", []), (w.persona or "")[:105]] for w in staff
+                [w.id, w.name, newsroom.life(w).get("interests", []), (w.persona or "")[:105], recent.get(w.id, [])]
+                for w in staff
             ]
+            paper["published"], paper["elsewhere"] = margot_desk.published(
+                plan.outlet, [o for o in others if o.id != plan.outlet.id], self.day)
+            paper["since"] = margot_desk.since(world, plan.outlet, self.day)
+            paper["notes"] = margot_desk.notes(slug, self.day)
             for i, (row, lead) in enumerate(zip(paper["candidates"], plan.candidates or [lead for lead, _ in plan.items])):
                 row.pop("points", None)
                 if i >= DETAILED and not row.get("must"):
@@ -74,9 +91,16 @@ class Meeting:
                                             lookups=LOOKUPS)
                 + json.dumps({"papers": [paper]}, ensure_ascii=False, separators=(",", ":"))
             )
+        world.close()
         self.progress(f"Margot Vale is meeting {len(prompts)} desks at once ({len(ids)} pitches, "
                       f"{PAPER_DEADLINE}s at most)")
         answer = self.meet(prompts)
+        added = shut = 0
+        for slug, (written, closed) in self.notebook.items():
+            a, s = margot_desk.keep(slug, self.day, written, closed)
+            added, shut = added + a, shut + s
+        if added or shut:
+            self.progress(f"Margot's notebook: {added} new notes, {shut} closed")
         if not isinstance(answer, dict) or not isinstance(answer.get("papers"), list):
             raise ValueError("Invalid editorial plan")
 
@@ -148,6 +172,7 @@ class Meeting:
                 answer = future.result()
                 rows = [row for row in answer.get("papers") or [] if isinstance(row, dict) and row.get("paper") == slug]
                 papers.extend(rows)
+                self.notebook[slug] = (answer.get("notes"), answer.get("close"))
                 top.extend(uid for uid in answer.get("top") or [] if type(uid) is int)
             except Exception as exc:  # noqa: BLE001 - one paper's meeting must not stop the others
                 failed.append(slug)

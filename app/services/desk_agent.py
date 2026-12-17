@@ -19,11 +19,10 @@ def session(agent_name, key, day, prompt, connections, record=None, connect=Fals
     if agent.name != agent_name or (agent.multi_agent and agent.multi_agent.enabled):
         raise ValueError("Check the saved agent settings.")
     if connect and not agent.tools:
-        agents.update(agent.id, tools=list(desk_tools.definitions()))
+        agents.update(agent.id, tools=list(desk_tools.definitions(agent_name)))
         agent = agents.retrieve(agent.id)
-    if len(agent.tools) != len(desk_tools.MENU) or {t.name for t in agent.tools if t.type == "function"} != set(
-        desk_tools.MENU
-    ):
+    tools = desk_tools.menu(agent_name)
+    if len(agent.tools) != len(tools) or {t.name for t in agent.tools if t.type == "function"} != set(tools):
         raise ValueError("Check the agent’s archive tools.")
     remaining = limit
     previews = writer_answers.WriterAnswers() if agent_name == "Luna" else None
@@ -57,6 +56,6 @@ def session(agent_name, key, day, prompt, connections, record=None, connect=Fals
         environment={"type": "none"},
         input=prompt,
         stream=True,
-        tool_handlers={k: partial(answer, k) for k in desk_tools.MENU},
+        tool_handlers={k: partial(answer, k) for k in tools},
     ) as stream:
         return stream.get_final_result()
