@@ -38,6 +38,8 @@ def write(key, day, messages, notebook):
         if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", raw):
             raise ValueError("Invalid control character in article")
         data = json.loads(raw, strict=False)
+        if isinstance(data, dict) and data.get("spike") and not data.get("body"):
+            return data  # the writer says the story cannot stand: article_writer._article spikes it
         if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in ("headline", "body")):
             raise ValueError("Invalid article")
         data["body"] = re.sub(r"(?im)^\s*(?:by\s+|[—–-]\s*)?Luna\s*$", "", data["body"]).strip()

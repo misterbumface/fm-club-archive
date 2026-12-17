@@ -32,7 +32,7 @@ from app.models.world_soccer_article import WorldSoccerArticle
 from app.models.world_soccer_entity_link import WorldSoccerEntityLink
 from app.models.world_soccer_issue import WorldSoccerIssue
 from app.models.world_soccer_thread import WorldSoccerStoryThread
-from app.services import features, article_writer, outlets as outlet_service, story_leads, world_queries as q
+from app.services import features, article_writer, fourth_wall, outlets as outlet_service, story_leads, world_queries as q
 from app.services.story_leads import Lead
 from app.services.story_writer import StoryError
 from app.services import match_replays, national_press, news_editor, pundits, story_highlights
@@ -48,7 +48,7 @@ CYCLE_DAYS = 14  # the papers come out after an import once this much game time 
 TOURNAMENT_CYCLE_DAYS = 7
 STANDARD_ARTICLES = 3  # after the lead
 FEATURE_BEATS = {"history"}  # outlets on these beats write features, not briefs
-WRITERS = 6  # articles written at the same time
+WRITERS = 10  # articles written at the same time (17 Dec 2026: 6 to 10; the papers' models are hosted)
 
 SECTIONS = {"supporter_view": "Columns", "title": "Champions", "title_clinched": "Champions", "giant_killing": "Upsets", "tournament_shock": "Tournament", "big_win": "Results", "rise": "Rising", "fall": "Fallen",
             "transfer": "Transfers", "spending": "Transfers", "rising_star": "Next generation", "scouting": "Scouting", "academy": "Academy",
@@ -772,6 +772,8 @@ def _write_all(jobs: list[tuple[Outlet, Lead, str, dict, dict, list, list, bool]
     """Every article, written at the same time by WRITERS threads: {(outlet id, lead key): draft or the refusal}."""
     app = current_app._get_current_object()
     done: dict = {}
+    fourth_wall.reset()
+    started = monotonic()
     outlets = {outlet.id: (outlet.name, outlet.tagline, outlet.voice, outlet.byline) for outlet, *_ in jobs}
 
     def write(job) -> tuple:
@@ -799,6 +801,13 @@ def _write_all(jobs: list[tuple[Outlet, Lead, str, dict, dict, list, list, bool]
             paper, lead = futures[future][:2]
             status = "Draft unavailable" if isinstance(draft, str) else "Filed"
             progress(f"Processed {number} of {len(jobs)} · {paper.name} · {status} · {lead.headline[:90]}")
+    # 17 Dec 2026: each run says how often writers stepped out of the football world, and how long the writing took
+    seen = fourth_wall.reset()
+    filed = sum(1 for draft in done.values() if not isinstance(draft, str))
+    note = (f"Writing took {monotonic() - started:.0f}s: {filed} of {len(jobs)} filed; fourth wall: "
+            f"{seen['rewritten']} rewritten, {seen['spiked']} spiked")
+    log.info(note)
+    progress(note)
     return done
 
 

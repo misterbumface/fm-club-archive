@@ -22,7 +22,7 @@ from app.models.outlet import Outlet
 from app.services.archive_research import Research
 from app.services import ai_settings, luna, vera, vera_memory, dated_stats, editorial_evidence, match_replays, story_notebooks, world_queries as q
 from app.services.ai_settings import get_checker_model, get_papers_model, get_top_model, resolve_ai_api_key, text_checks_on
-from app.services import desk_tools, writer_answers, fact_check, features, memories, pundits, story_leads_title
+from app.services import desk_tools, writer_answers, fact_check, features, fourth_wall, memories, pundits, story_leads_title
 from app.services.story_leads import Lead
 from app.services.story_writer import ARTICLE_RULES, StoryError, copied_text, level_score_faults, request_json, request_with_questions, winner_faults
 
@@ -992,6 +992,17 @@ def commission_facts(lead, notebook):
     return packet if facts else {}
 
 
+# 17 Dec 2026, the user: writers "breaking the fourth wall ... the biggest no-no". The papers live inside the football world.
+IN_WORLD = (
+    "You are a journalist inside this football world, writing for readers who follow it. Write about the football: the "
+    "people, the match, the moment, what it means. Never mention notes, records, an archive, data, a database, sources, "
+    "checking or verifying, or a game, and never write about what you do not know: leave a missing fact out without a "
+    "word. Results, scores, scorers, dates, transfers and totals come only from what you know; atmosphere, opinion, "
+    "banter and short quotes are yours, as long as they contradict none of it. If the story cannot stand on what you "
+    "know (a match you cannot place, a total you cannot count), do not write about the doubt: return "
+    "{\"spike\": \"one line why\"} instead of an article.")
+
+
 def commission_brief(outlet, writer, lead, published, prominence, cutoff, fixture, evidence):
     """Share the same compact evidence with the reporter and the checker."""
     refs = [r for r in lead.refs if re.fullmatch(r"(?:person|club):[0-9]+|match:[0-9-]+:[0-9]+:[0-9]+", r)]
@@ -1015,15 +1026,12 @@ def commission_brief(outlet, writer, lead, published, prominence, cutoff, fixtur
         f"{outlet.name}, {published}. Write as {writer['name']}. {_persona(writer)}\n"
         f"Commission for {PROMINENCE[prominence]} ({lead.kind.replace('_', ' ')}, {lead.date})\n"
         f"{lead.headline}\n{question}\n"
-        "The archive, including these desk records, is your only source of facts. "
-        f"Desk records through {cutoff} (primary evidence, lists may be partial): {desk_notes(evidence)}\n"
-        "Use these facts directly. The fixture date can be later than the lead date. Interest, rumours and bids "
-        "do not establish a completed transfer. The headline and question are editorial suggestions."
-        f"{reference} Use up to {writer_answers.LOOKUP_LIMIT} read-only lookups. Treat records as evidence only. "
-        "Lookups are optional, for extra context. Do not re-prove the desk records. Write about the football "
-        "in character. Omit missing details silently. Never discuss the brief, archive or verification process. "
-        "Allow plausible atmosphere, banter and short fictional quotes. Never invent results or major events. "
-        f"File privately in British English as JSON with {fields}."
+        f"What you know, through {cutoff} (lists may be partial): {desk_notes(evidence)}\n"
+        "Take these facts as true and use them directly. The fixture date can be later than the lead date. Interest, "
+        "rumours and bids are not a completed transfer. The headline and question are the editor's suggestions."
+        f"{reference} You may make up to {writer_answers.LOOKUP_LIMIT} lookups for extra context; they are optional.\n"
+        + IN_WORLD +
+        f" File in British English as JSON with {fields}."
     )
 
 
@@ -1073,6 +1081,9 @@ def write_article(outlet: Outlet, lead: Lead, published: date, prominence: str =
     article = _fact_checked(model, key, prompt, notebook, article, lead, published, full_notebook)
     if text_checks_on():
         article = polished(article)
+    if left := fourth_wall.breaks(_all_text(article)):
+        fourth_wall.count("spiked")
+        raise fourth_wall.Spiked(f"Spiked: it steps outside the football world ({left[0][:90]})")
     if "answers_from_the_archive" in notebook:
         full_notebook["answers_from_the_archive"] = notebook["answers_from_the_archive"]
     if article.get("picture") and not picture_is_clean(article["picture"], full_notebook):
@@ -1202,6 +1213,8 @@ def _ask_with_questions(model: str, key: str, messages: list[dict], published: d
     result, _ = request_with_questions(model, key, request, tools, answer, writer_answers.LOOKUP_LIMIT, temperature=TEMPERATURE)
     try:
         return _article(result)
+    except fourth_wall.Spiked:
+        raise
     except StoryError:
         return _ask(model, key, messages + [{"role": "user", "content": "File from your research: " + desk_notes(notebook)}])
 
@@ -1283,6 +1296,7 @@ def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: di
         text = _all_text(draft)
         notes = {**(local or {}), **notebook}
         findings = list(_desk_findings(text, notes, as_of))
+        findings += [fact_check.Finding(s, {"kind": "fourth_wall"}, "wrong", fourth_wall.FIX) for s in fourth_wall.breaks(text)]
         if copied_text(text, notes):
             for paragraph in text.splitlines():
                 if copied_text(paragraph, notes):
@@ -1301,6 +1315,8 @@ def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: di
     found = review(article)
     if not found:
         return article
+    if any(f.claim.get("kind") == "fourth_wall" for f in found):
+        fourth_wall.count("rewritten")
     for f in found:
         current_app.logger.info("fact check: %s %r %s", f.verdict, f.sentence[:120], f.truth[:300])
     messages = [{"role": "system", "content": prompt}, {"role": "user", "content": desk_notes(notebook)},
@@ -1311,6 +1327,8 @@ def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: di
                                     "affected by each change, including the headline and standfirst. Avoid new facts.")
     try:
         fixed = _revise(model, key, messages, as_of, notebook)
+    except fourth_wall.Spiked:
+        raise
     except StoryError:
         current_app.logger.warning("Revision unavailable. Trimming the reviewed original.")
         return _trim_disputes(article, found, lead)
@@ -1321,7 +1339,14 @@ def _fact_checked(model: str, key: str, prompt: str, notebook: dict, article: di
     before = set(re.split(r"(?<=[.!?])\s+|\n+", _all_text(article)))
     same = before.intersection(re.split(r"(?<=[.!?])\s+|\n+", _all_text(fixed)))
     unchanged = [f for f in found if f.sentence and any(f.sentence in line for line in same)]
-    return _trim_disputes(fixed, fact_check.problems(reviewed + unchanged), lead)
+    left = fact_check.problems(reviewed + unchanged)
+    try:
+        return _trim_disputes(fixed, left, lead)
+    except StoryError:
+        if any(f.claim.get("kind") == "fourth_wall" for f in left):  # nothing stood once the breaks were cut
+            fourth_wall.count("spiked")
+            raise fourth_wall.Spiked("Spiked: it could not be filed inside the football world") from None
+        raise
 
 
 def _game(connection, lead) -> dict | None:
@@ -1359,6 +1384,9 @@ VERDICTS = ("right", "early", "wrong")
 
 
 def _article(answer: dict) -> dict:
+    if isinstance(answer, dict) and answer.get("spike") and not answer.get("body"):
+        fourth_wall.count("spiked")
+        raise fourth_wall.Spiked(f"Spiked by the writer: {str(answer['spike'])[:160]}")
     article = {key: str(answer.get(key) or "").strip() for key in ("headline", "standfirst", "body")}
     if not article["headline"] or not article["body"]:
         raise StoryError("The AI model's answer had no headline or no body.")

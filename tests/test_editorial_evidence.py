@@ -222,7 +222,7 @@ def test_season_cutoff_shared_by_writer_and_checker(small_world):
 def test_world_boundary_for_newspaper(small_world, fake_ai, monkeypatch):
     def answer(model, key, messages, *args, **kwargs):
         prompt = messages[0]["content"]
-        assert "only source of facts" in prompt
+        assert "journalist inside this football world" in prompt and "only source of facts" not in prompt
         assert "2063-09-03" in prompt
         return dict(headline="A cup final", standfirst="", body="Liverpool won."), []
 

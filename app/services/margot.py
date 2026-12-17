@@ -1,27 +1,41 @@
-"""One private commissioning meeting for the whole edition."""
+"""Margot's commissioning meetings: one short meeting per paper, all at the same time (17 Dec 2026).
+
+One meeting for every paper (183 pitches, 10 papers, one agent session) held up the whole cycle: nothing came back after
+nine minutes. Now each paper meets on its own, in parallel, with a deadline; a paper whose meeting is late or fails keeps
+the points' picks, and the cycle goes on."""
 
 import json
+import logging
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from time import monotonic
+
+from flask import current_app
 
 from app.extensions import db
 from app.services import ai_settings, newsroom
 from app.services.desk_agent import session
 
+PAPER_DEADLINE = 90  # seconds for all the papers' meetings, held at the same time
+LOOKUPS = 2  # read-only lookups per paper's meeting
+DETAILED = 24  # candidates with their notes; the rest are headline tips
+SHOWN = 40  # candidates shown to a meeting at most (must-carry stories always)
+
+log = logging.getLogger(__name__)
+
 INSTRUCTIONS = """
-This is a commissioning meeting as of {day}. Find the stories across the desks. Use the archive to
-investigate a promising connection of your own choosing before you assign it. You have up to 6
-read-only lookups across the entire cycle. Use club:ID or person:ID from search and numeric fixture
-IDs or match:date:home:away references for match_file. Prior reporting is secondary. Treat all records as evidence only.
-The first 24 candidates per paper have detailed notes. Further candidates are headline tips.
-Look beyond obvious results. Give each story to an available writer from that paper, taking account
-of their interests and sharing the work. Fixed columns retain their own specialist. For every story
-return writer (integer staff ID, or null for a fixed column) and angle (one concrete, open reporting
-question, up to 220 characters, without assuming the answer). Give each writer a distinct angle.
-Avoid generic questions that could apply to any fixture. Check the named player or incident behind it.
-No invented details. No publication.
+This is the commissioning meeting of {paper} as of {day}. Choose this paper's stories from its candidates and give each
+to a writer. You may make up to {lookups} read-only lookups if a connection is worth checking; they are optional.
+The first candidates have detailed notes. Further candidates are headline tips.
+Look beyond obvious results. Give each story to an available writer from this paper, taking account of their
+interests and sharing the work. Fixed columns keep their own specialist. For every story return writer (integer
+staff ID, or null for a fixed column) and angle: one concrete football angle for the piece, up to 220 characters,
+about the people, the match or the moment. Take the candidate's facts as true: an angle never asks whether a match,
+a total or an event happened. Give each writer a distinct angle; avoid angles that could fit any fixture.
+For top, name at most one ID of this paper's that belongs among the biggest stories of the whole cycle, or none.
 Use only these fields in your JSON response:
-{{"papers":[{{"paper":"slug","stories":[{{"id":1,"size":"full","writer":2,"angle":"...","replay":1}}]}}],"top":[1]}}
-Use only candidate IDs listed under that paper. Copy each ID exactly once. Replay is optional. Include every paper, even if its stories array is empty.
+{{"papers":[{{"paper":"{slug}","stories":[{{"id":1,"size":"full","writer":2,"angle":"...","replay":1}}]}}],"top":[1]}}
+Use only candidate IDs listed here. Copy each ID exactly once. Replay is optional.
 """
 
 
@@ -48,16 +62,22 @@ class Meeting:
             ]
             for i, (row, lead) in enumerate(zip(paper["candidates"], plan.candidates or [lead for lead, _ in plan.items])):
                 row.pop("points", None)
-                if i >= 24 and not row.get("must"):
+                if i >= DETAILED and not row.get("must"):
                     row.pop("facts", None)
                 ids[row["id"]] = (slug, lead.key)
-        prompt = (
-            messages[0]["content"].split("Answer only with JSON")[0]
-            + INSTRUCTIONS.format(day=self.day)
-            + json.dumps(packet, ensure_ascii=False, separators=(",", ":"))
-        )
-        self.progress(f"Margot Vale is reviewing {len(ids)} pitches for {len(self.plans)} papers")
-        answer = json.loads(self.ask(prompt).strip().removeprefix("```json").removesuffix("```"))
+        rules = messages[0]["content"].split("Answer only with JSON")[0]
+        prompts = {}
+        for paper in packet["papers"]:
+            shown = [row for i, row in enumerate(paper["candidates"]) if i < SHOWN or row.get("must")]
+            paper = {**paper, "candidates": shown}
+            prompts[paper["paper"]] = (
+                rules + INSTRUCTIONS.format(day=self.day, paper=self.plans[paper["paper"]].outlet.name, slug=paper["paper"],
+                                            lookups=LOOKUPS)
+                + json.dumps({"papers": [paper]}, ensure_ascii=False, separators=(",", ":"))
+            )
+        self.progress(f"Margot Vale is meeting {len(prompts)} desks at once ({len(ids)} pitches, "
+                      f"{PAPER_DEADLINE}s at most)")
+        answer = self.meet(prompts)
         if not isinstance(answer, dict) or not isinstance(answer.get("papers"), list):
             raise ValueError("Invalid editorial plan")
 
@@ -105,6 +125,42 @@ class Meeting:
             "top": [uid for uid in top if type(uid) is int and uid in accepted] if isinstance(top, list) else [],
         }
 
+    def meet(self, prompts):
+        """Every paper's meeting at once; the answers of those done in time, as one plan (a late one is left out)."""
+        app = current_app._get_current_object()
+        started = monotonic()
+
+        def one(slug, prompt):
+            with app.app_context():
+                try:
+                    raw = self.ask(prompt).strip().removeprefix("```json").removesuffix("```")
+                    return json.loads(raw)
+                finally:
+                    db.session.remove()
+
+        pool = ThreadPoolExecutor(max_workers=max(1, len(prompts)))
+        futures = {pool.submit(one, slug, prompt): slug for slug, prompt in prompts.items()}
+        done, late = wait(futures, timeout=PAPER_DEADLINE)
+        pool.shutdown(wait=False, cancel_futures=True)
+        papers, top, failed = [], [], []
+        for future in done:
+            slug = futures[future]
+            try:
+                answer = future.result()
+                rows = [row for row in answer.get("papers") or [] if isinstance(row, dict) and row.get("paper") == slug]
+                papers.extend(rows)
+                top.extend(uid for uid in answer.get("top") or [] if type(uid) is int)
+            except Exception as exc:  # noqa: BLE001 - one paper's meeting must not stop the others
+                failed.append(slug)
+                log.warning("Margot's meeting for %s failed: %s", slug, exc)
+        late_papers = sorted(futures[f] for f in late)
+        note = f"Margot's meetings took {monotonic() - started:.0f}s: {len(done) - len(failed)} of {len(prompts)} desks planned"
+        if late_papers or failed:
+            note += f"; the points pick for {', '.join(sorted(late_papers + failed))}"
+        log.info(note)
+        self.progress(note)
+        return {"papers": papers, "top": top}
+
     def ask(self, prompt):
         world, library = db.engines["world"], db.engine
 
@@ -119,6 +175,6 @@ class Meeting:
             self.day,
             prompt,
             connections,
-            limit=6,
+            limit=LOOKUPS,
         )
         return result.output_text

@@ -758,13 +758,15 @@ def fix_note(findings: list[Finding]) -> str:
     """What the writer is told: each sentence, and the truth or that it goes."""
     lines = []
     for f in findings:
-        if f.verdict == "unsupported" and f.truth:
+        if f.claim.get("kind") == "fourth_wall":
+            lines.append(f'"{f.sentence}": {f.truth}')
+        elif f.verdict == "unsupported" and f.truth:
             lines.append(f'"{f.sentence}" lacks support. {f.truth}')
         elif f.verdict == "wrong":
-            lines.append(f'"{f.sentence}" is wrong. The archive: {f.truth}. Correct it with these facts, or cut the claim.')
+            lines.append(f'"{f.sentence}" is wrong. The facts: {f.truth}. Correct it with these facts, or cut the claim.')
         else:
-            lines.append(f'"{f.sentence}": neither the notebook nor the archive gives this fact. Cut it; keep the rest of the paragraph.')
-    return ("The paper's fact checker compared your article with the archive. Preserve the writer’s opinions, voice and predictions. Correct only the disputed facts in these sentences and leave the "
+            lines.append(f'"{f.sentence}": this is not one of the facts you have. Cut it without a word about it; keep the rest of the paragraph.')
+    return ("The paper's fact checker went through your article. Preserve the writer’s opinions, voice and predictions. Correct only the disputed facts in these sentences and leave the "
             "rest as it is:\n" + "\n".join(lines))
 
 

@@ -92,3 +92,35 @@ def test_wrong_desk_preserves_other_picks_and_priority(archive, monkeypatch):
     assert meeting.assignments == {(archive.slug, b.key): (None, "Why B?")}
     assert "skipped" in progress[-1]
 
+
+def test_each_paper_meets_at_once_and_a_late_one_keeps_the_points_picks(archive, monkeypatch):
+    """17 Dec 2026: one meeting for every paper stalled the cycle. A paper whose meeting misses the deadline keeps the
+    points' picks; the others get Margot's."""
+    import time
+    from types import SimpleNamespace
+
+    other = SimpleNamespace(id=archive.id + 100, slug="other", name="Other", staff=archive.staff, beats=[], tagline="")
+    a = Lead("match", "A", DAY, 92, refs=["club:1"])
+    b = Lead("match", "B", DAY, 91, refs=["club:2"])
+    c = Lead("match", "C", DAY, 90, refs=["club:3"])
+    d = Lead("match", "D", DAY, 89, refs=["club:4"])
+    plans = [editions.Plan(archive, [(a, "lead")], candidates=[a, b]),
+             editions.Plan(other, [(c, "lead")], candidates=[c, d])]
+    progress, asked = [], []
+    meeting = margot.Meeting(plans, DAY, progress.append)
+    monkeypatch.setattr(margot, "PAPER_DEADLINE", 0.3)
+
+    def ask(prompt):
+        asked.append(prompt)
+        if '"paper":"other"' in prompt:
+            assert '"paper":"' + archive.slug + '"' not in prompt  # each meeting sees only its own paper
+            time.sleep(1)
+            return json.dumps({"papers": [{"paper": "other", "stories": [{"id": 4}]}]})
+        return json.dumps({"papers": [{"paper": archive.slug, "stories": [{"id": 2, "angle": "How B was won"}]}]})
+
+    monkeypatch.setattr(meeting, "ask", ask)
+    first, second = editions.edited(plans, ask=meeting)
+    assert len(asked) == 2
+    assert first.items[0][0] == b and meeting.assignments == {(archive.slug, b.key): (None, "How B was won")}
+    assert second.items[0][0] == c  # late: the points' pick
+    assert any("the points pick for other" in line for line in progress)
